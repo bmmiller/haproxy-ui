@@ -56,6 +56,7 @@ CERT_META = "# haproxyui-certificate:"
 CERT_SNI_META = "# haproxyui-certificate-sni:"
 CERT_OCSP_META = "# haproxyui-certificate-ocsp:"
 CERT_SSL_META = "# haproxyui-certificate-ssl-options:"
+BIND_SSL_META = "# haproxyui-ssl-bind-options:"   # options added to every SSL bind line (pfSense "Advanced ssl options")
 ACL_NOT_META = "# haproxyui-acl-not:"
 CERT_ACL_PREFIX = "aclcrt_"
 HOST_FETCH = "req.hdr(host),field(1,:)"
@@ -76,6 +77,7 @@ _SITE = {
 }
 SCALARS = {
     "frontend": dict(_COMMON, **_SITE, **{
+        "bind_ssl": ([BIND_SSL_META], "meta"),
         "maxconn": (["maxconn"], "word"),
         "timeout_client": (["timeout", "client"], "word"),
         "timeout_http_request": (["timeout", "http-request"], "word"),
@@ -107,7 +109,7 @@ LISTS = {"frontend": ["bind", "certificate", "certacl", "acl", "action", "errorf
 
 # Where a new line goes when its section has none of that kind yet.
 ORDER = {
-    "frontend": ["description", "disabled", "mode", "bind", "cert_acl", "cert_sni", "cert_ocsp", "cert_ssl", "certificate",
+    "frontend": ["description", "disabled", "mode", "bind", "cert_acl", "cert_sni", "cert_ocsp", "cert_ssl", "bind_ssl", "certificate",
                  "maxconn", "timeout_client", "timeout_http_request", "forwardfor", "httplog", "http_server_close",
                  "errorfile", "certacl", "acl_not", "acl", "action", "default_backend"],
     "backend": ["description", "disabled", "mode", "balance", "httpchk", "ssl_hello_chk", "log_checks", "forwardfor",
@@ -889,6 +891,11 @@ def _form_view(model):
     model["sni_filter"] = model.pop("cert_sni", "") or ""
     model["ocsp"] = bool(model.pop("cert_ocsp", ""))
     model["ssl_options"] = model.pop("cert_ssl", "") or ""
+    # SSL bind options are shown in their own field, not in each SSL listen address's Other options
+    model["bind_ssl_options"] = bso = model.pop("bind_ssl", "") or ""
+    for b in model.get("bind") or []:
+        if b.get("ssl") and bso:
+            b["options"] = _without_words(b.get("options") or "", bso)
     aname = CERT_ACL_PREFIX + model["name"]
     for a in model.get("action") or []:
         a["condition"] = _without_cert_acl(a.get("condition"), aname)
@@ -903,6 +910,15 @@ CRTLIST_OPTS = {"alpn": 1, "ca-file": 1, "ca-verify-file": 1, "ciphers": 1, "cip
                 "verify": 1, "ocsp-update": 1, "allow-0rtt": 0, "no-alpn": 0, "no-ca-names": 0}
 PROTO_OPTS = {"no-sslv3", "no-tlsv10", "no-tlsv11", "no-tlsv12", "no-tlsv13",
               "force-sslv3", "force-tlsv10", "force-tlsv11", "force-tlsv12", "force-tlsv13"}
+
+
+def _without_words(text, words):
+    """text without the word sequence `words` (where it appears as whole words)."""
+    t, w = text.split(), words.split()
+    for i in range(len(t) - len(w) + 1):
+        if t[i:i + len(w)] == w:
+            return " ".join(t[:i] + t[i + len(w):])
+    return " ".join(t)
 
 
 def _check_crtlist_opts(text):
@@ -921,10 +937,10 @@ def _check_crtlist_opts(text):
     proto = [w for w in bad if w in PROTO_OPTS]
     other = [w for w in bad if w not in PROTO_OPTS]
     msg = [f"Certificate SSL options: HAProxy doesn't allow {' '.join(bad)} per certificate (crt-list)."]
+    msg.append("Put them in Advanced SSL options (the frontend's, for a shared frontend), where they apply to every "
+               "certificate on the SSL listen addresses.")
     if proto:
-        msg.append(f"Instead of {' '.join(proto)}, use ssl-min-ver / ssl-max-ver, e.g. ssl-min-ver TLSv1.2.")
-    if other:
-        msg.append(f"{' '.join(other)} can go in the SSL listen address's Other options, where it applies to every certificate on it.")
+        msg.append(f"For this certificate only, use ssl-min-ver / ssl-max-ver instead of {' '.join(proto)}.")
     msg.append("Allowed here: " + ", ".join(CRTLIST_OPTS) + ".")
     raise LiveError(" ".join(msg))
 
@@ -968,9 +984,17 @@ def _prepare(kind, model, certinfo, shared_certs=(), own_meta=False):
         model["certificate"] = [{"path": p} for p in certs]
     elif kind == "frontend":
         model["certificate"] = []
+    bso = _s(model.get("bind_ssl_options")) if kind == "frontend" else ""
+    if re.search(r"[#\n]", bso):
+        raise LiveError("SSL options can't contain '#'")
+    if kind == "frontend":
+        model["bind_ssl"] = bso
     if kind != "shared":
         crts = _dedupe_crts(certs + list(shared_certs))
         binds = [dict(b) for b in model.get("bind") or []]
+        for b in binds:
+            if b.get("ssl") and bso:
+                b["options"] = (_without_words(b.get("options") or "", bso) + " " + bso).strip()
         if any(b.get("ssl") for b in binds) and not crts:
             raise LiveError("An SSL listen address needs a certificate: pick one under SSL offloading")
         for b in binds:

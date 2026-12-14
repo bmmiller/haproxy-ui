@@ -249,6 +249,11 @@ successful save. For example, to serve one certificate only for `protect.example
     # haproxyui-certificate: /usr/local/etc/haproxy/certs/example.com.pem
 ```
 
+A crt-list line only takes certificate options (`alpn`, `ciphers`, `ssl-min-ver`, …). Options for the whole
+listener, such as `no-sslv3 no-tlsv10 no-tlsv11 no-tls-tickets`, go in the frontend's **Advanced SSL options**
+(pfSense's "Advanced ssl options"): they are added to every SSL listen address and recorded as
+`# haproxyui-ssl-bind-options:`.
+
 **ACL "Not"** negates an ACL everywhere its name is used in a condition (`!name`), like pfSense's Not checkbox;
 `CS` is case sensitive. To fix two frontends that both `bind *:443` (HAProxy then splits connections between
 them at random), turn the second one into a shared frontend of the first: one listener, with each site chosen

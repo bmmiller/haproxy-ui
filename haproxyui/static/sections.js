@@ -300,8 +300,10 @@ async function sectionEditor(s, token, kind, name) {
       <div class="full"><div class="hint" style="margin-bottom:6px">Additional certificates</div><div id="cert-more"></div></div>
       ${chk("cert_acl_more_cn", "Add ACL for the additional certificates' CommonName")}
       ${chk("cert_acl_more_san", "Add ACL for the additional certificates' Subject Alternative Names")}
+      ${kind === "frontend" ? txt("bind_ssl_options", "Advanced SSL options", { full: true, ph: "no-tls-tickets ssl-min-ver TLSv1.2 ciphers ECDHE+AESGCM",
+        hint: "Added to every SSL listen address, for all their certificates: no-sslv3, no-tlsv10, no-tlsv11, no-tls-tickets, force-tlsv12, ciphers, …" }) : ""}
       ${txt("ssl_options", "Advanced certificate-specific SSL options", { full: true, ph: "alpn h2,http/1.1 ciphers ECDHE+AESGCM ssl-min-ver TLSv1.2",
-        hint: "Options for these certificates only, separated by spaces: alpn, ciphers, ciphersuites, curves, ssl-min-ver, ssl-max-ver, no-ca-names, … Options such as no-tls-tickets apply to a whole listen address: put them in its Other options." })}
+        hint: `Options for these certificates only, separated by spaces: alpn, ciphers, ciphersuites, curves, ssl-min-ver, ssl-max-ver, no-ca-names, … ${kind === "frontend" ? "Others, such as no-tls-tickets, go in Advanced SSL options above." : "Others, such as no-tls-tickets, go in the primary frontend's Advanced SSL options."}` })}
       <p class="hint full" id="cert-note"></p>
     </div></fieldset>`;
   if (kind === "backend") html += `
@@ -560,7 +562,7 @@ async function sectionEditor(s, token, kind, name) {
     if (kind !== "backend") out.certificates = [certMain(), ...moreCerts.map((c) => c.path)].filter(Boolean);
     if (kind !== "backend" && !$("#ssl-use").checked)   // offloading off: no certificates or certificate settings
       Object.assign(out, { certificates: [], cert_acl_cn: false, cert_acl_san: false, cert_acl_more_cn: false,
-                           cert_acl_more_san: false, sni_filter: "", ocsp: false, ssl_options: "" });
+                           cert_acl_more_san: false, sni_filter: "", ocsp: false, ssl_options: "", bind_ssl_options: "" });
     return out;
   };
   const preview = (del) => api(`/api/servers/${s.id}/sections/preview`, { method: "POST", body: { kind, original: name, model: del ? null : model(), delete: !!del } });
