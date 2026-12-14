@@ -912,7 +912,13 @@ async def issue_cert(cert_id: int, force: bool = False, user=Depends(require_use
     if not db.one("SELECT id FROM certificates WHERE id=?", (cert_id,)):
         raise HTTPException(404, "Certificate not found")
     if not certs.start_issue(cert_id, force, user):
-        raise HTTPException(409, "certbot is already running for this certificate")
+        busy = certs.running_cert()
+        if busy == cert_id:
+            raise HTTPException(409, "certbot is already running for this certificate")
+        other = db.one("SELECT name FROM certificates WHERE id=?", (busy,)) if busy else None
+        raise HTTPException(409, "certbot can only run for one certificate at a time"
+                            + (f", and it is running for '{other['name']}' now" if other else "")
+                            + ". Wait for it to finish, then try again.")
     return {"started": True}
 
 

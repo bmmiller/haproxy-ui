@@ -797,6 +797,8 @@ async function pageCerts(_, token) {
     $$("[data-issue]").forEach((b) => b.onclick = () => busy(b, async () => {
       const c = d.certificates.find((x) => x.id == b.dataset.issue);
       if (c.running) return follow(c);
+      const other = d.certificates.find((x) => x.running);
+      if (other) return toast(`certbot can only run for one certificate at a time, and it is running for '${other.name}' now. Wait for it to finish, then try again.`, "err");
       try { await api(`/api/certificates/${c.id}/issue${c.expires_at ? "?force=1" : ""}`, { method: "POST" }); }
       catch (e) { if (!/already running/.test(e.message)) return toast(e.message, "err"); }
       load(); follow(c);

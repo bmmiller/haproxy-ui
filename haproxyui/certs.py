@@ -40,15 +40,19 @@ ACME_SERVERS = {
 DOMAIN_RE = re.compile(r"^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$|^[a-z0-9.-]+$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 
-_locks = {}
-
-
-def _lock(cert_id):
-    return _locks.setdefault(cert_id, threading.Lock())
+# certbot takes a lock on its own config directory, so a second run started while one is going fails.
+# One run at a time, for every certificate; _running is the certificate it's for.
+_certbot_lock = threading.Lock()
+_running = None
 
 
 def is_running(cert_id):
-    return _lock(cert_id).locked()
+    return _running == cert_id
+
+
+def running_cert():
+    """The id of the certificate certbot is running for, or None."""
+    return _running
 
 
 # ---- live log of the current / last issue run, per certificate (read by the Certificates page) ----
@@ -321,23 +325,31 @@ def add_to_crt_lists(server, target, cert_dir):
 
 def issue(cert_id, force=False, user="system"):
     """Obtain or renew a certificate, then deploy it if it changed. Returns dict with ok + output."""
-    with _lock(cert_id):
-        _log_start(cert_id, user)
-        return _issue_logged(cert_id, force, user)
+    global _running
+    with _certbot_lock:  # waits for a run started from the UI
+        _running = cert_id
+        try:
+            _log_start(cert_id, user)
+            return _issue_logged(cert_id, force, user)
+        finally:
+            _running = None
 
 
 def start_issue(cert_id, force=False, user="system"):
-    """Run issue() in the background. False if a run for this certificate is already going."""
-    lock = _lock(cert_id)
-    if not lock.acquire(blocking=False):
+    """Run issue() in the background. False if certbot is already running (for any certificate)."""
+    global _running
+    if not _certbot_lock.acquire(blocking=False):
         return False
+    _running = cert_id
     _log_start(cert_id, user)  # before returning, so the page's first log poll sees this run
 
     def run():
+        global _running
         try:
             _issue_logged(cert_id, force, user)
         finally:
-            lock.release()
+            _running = None
+            _certbot_lock.release()
 
     threading.Thread(target=run, daemon=True, name=f"certbot-{cert_id}").start()
     return True
