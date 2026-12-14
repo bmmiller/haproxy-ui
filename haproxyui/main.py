@@ -680,6 +680,29 @@ def _crt_paths(parsed):
     return list(dict.fromkeys(out))
 
 
+@app.post("/api/servers/{server_id}/sections/reorder")
+async def reorder_sections(server_id: int, request: Request, user=Depends(require_user)):
+    """The whole config with the frontends or backends in a new order, and its diff (saved through POST /config)."""
+    s = _get_server(server_id)
+    body = await request.json()
+    kind, order = body.get("kind"), body.get("order")
+    if not isinstance(order, list) or not all(isinstance(n, str) for n in order):
+        raise HTTPException(400, "order missing")
+    cur = await run_in_threadpool(remote.read_file, s, s["config_path"])
+    if not cur.ok:
+        raise HTTPException(502, f"Could not read {s['config_path']}: {cur.err.strip()}")
+    try:
+        content = sections.reorder(cur.out, kind, order)
+    except live.LiveError as e:
+        raise HTTPException(400, str(e))
+    d = changes.diff(cur.out, content)
+    lines = d.splitlines()
+    return {"content": content, "diff": d, "summary": f"Reordered {kind}s: {', '.join(order)}",
+            "base_sha": hashlib.sha256(cur.out.encode()).hexdigest(), "files": {},
+            "added": sum(1 for l in lines if l.startswith("+") and not l.startswith("+++")),
+            "removed": sum(1 for l in lines if l.startswith("-") and not l.startswith("---"))}
+
+
 @app.post("/api/servers/{server_id}/sections/preview")
 async def preview_section(server_id: int, request: Request, user=Depends(require_user)):
     """The whole config with one frontend / backend / shared frontend added, changed or deleted, and its diff.

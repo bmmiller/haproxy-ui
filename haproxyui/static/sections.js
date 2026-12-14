@@ -85,40 +85,92 @@ async function tabSections(s, token, sub) {
   const status = (x) => x.disabled ? `<span class="pill"><span class="dot"></span>disabled</span>` : `<span class="pill on"><span class="dot green"></span>active</span>`;
   const binds = (f) => f.bind.map((b) => `<div class="mono">${esc((b.address || "*") + (b.port ? ":" + b.port : ""))}${b.ssl ? ` <span class="badge">SSL</span>` : ""}</div>`).join("") || `<span class="muted">none</span>`;
   const targets = (x) => [...new Set(x.action.filter((a) => a.type === "use_backend").map((a) => a.params))];
+  const grip = `<td><button type="button" class="grip" title="Drag (or focus and use ↑ ↓) to reorder">⠿</button></td>`;
+  const orderBar = (kind) => `<div class="row order-bar hidden" data-order="${kind}" style="justify-content:flex-end;gap:8px;margin-top:8px">
+      <span class="muted">New order not saved.</span><button class="btn small" data-order-undo>Undo</button><button class="btn small primary" data-order-save>Save order…</button></div>`;
   const feRows = d.frontends.map((f) => {
     const shared = d.shared.filter((x) => x.primary === f.name);
-    return `<tr><td><a href="${base}/frontend/${encodeURIComponent(f.name)}"><b>${esc(f.name)}</b></a>${f.description ? `<div class="muted">${esc(f.description)}</div>` : ""}</td>
+    return `<tbody data-name="${esc(f.name)}"><tr>${grip}<td><a href="${base}/frontend/${encodeURIComponent(f.name)}"><b>${esc(f.name)}</b></a>${f.description ? `<div class="muted">${esc(f.description)}</div>` : ""}</td>
       <td>${status(f)}</td><td>${binds(f)}</td><td>${esc(f.mode || "–")}</td>
       <td class="mono">${esc([...targets(f), f.default_backend ? f.default_backend + " (default)" : ""].filter(Boolean).join(", ") || "–")}</td>
       <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/shared?primary=${encodeURIComponent(f.name)}">+ Shared</a>
         <a class="btn small" href="${base}/frontend/${encodeURIComponent(f.name)}">Edit</a></td></tr>`
-      + shared.map((x) => `<tr class="sub"><td>↳ <a href="${base}/shared/${encodeURIComponent(x.name)}">${esc(x.name)}</a>
+      + shared.map((x) => `<tr class="sub"><td></td><td>↳ <a href="${base}/shared/${encodeURIComponent(x.name)}">${esc(x.name)}</a>
           <span class="badge">shared</span>${x.description ? `<div class="muted">${esc(x.description)}</div>` : ""}</td>
         <td></td><td class="muted">uses ${esc(f.name)}</td><td></td>
         <td class="mono">${esc(targets(x).join(", ") || "–")}</td>
-        <td class="num"><a class="btn small" href="${base}/shared/${encodeURIComponent(x.name)}">Edit</a></td></tr>`).join("");
+        <td class="num"><a class="btn small" href="${base}/shared/${encodeURIComponent(x.name)}">Edit</a></td></tr>`).join("") + `</tbody>`;
   }).join("");
   const beRows = d.backends.map((b) => {
     const chk = b.httpchk != null ? `HTTP ${b.httpchk || ""}` : b.ssl_hello_chk ? "SSL hello" : b.server.some((x) => x.check) ? "Basic (TCP)" : "none";
     const u = used(b.name);
-    return `<tr><td><a href="${base}/backend/${encodeURIComponent(b.name)}"><b>${esc(b.name)}</b></a>${b.description ? `<div class="muted">${esc(b.description)}</div>` : ""}</td>
+    return `<tbody data-name="${esc(b.name)}"><tr>${grip}<td><a href="${base}/backend/${encodeURIComponent(b.name)}"><b>${esc(b.name)}</b></a>${b.description ? `<div class="muted">${esc(b.description)}</div>` : ""}</td>
       <td>${status(b)}</td>
       <td>${b.server.map((x) => `<div class="mono">${esc(x.name)} ${esc(x.address + (x.port ? ":" + x.port : ""))}${x.mode !== "active" ? ` <span class="badge MAINT">${esc(x.mode)}</span>` : ""}${x.ssl ? ` <span class="badge">SSL</span>` : ""}</div>`).join("") || `<span class="muted">no servers</span>`}</td>
       <td>${esc((b.balance || "–").split(" ")[0])}</td><td>${esc(chk)}</td>
       <td class="mono">${u.length ? esc(u.join(", ")) : `<span class="muted">unused</span>`}</td>
-      <td class="num"><a class="btn small" href="${base}/backend/${encodeURIComponent(b.name)}">Edit</a></td></tr>`;
+      <td class="num"><a class="btn small" href="${base}/backend/${encodeURIComponent(b.name)}">Edit</a></td></tr></tbody>`;
   }).join("");
   $("#tab").innerHTML = `
     <div class="card table-wrap"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">Frontends</h2>
         <div class="row"><a class="btn small" href="${base}/shared">+ Add shared frontend</a><a class="btn small primary" href="${base}/frontend">+ Add frontend</a></div></div>
-      ${d.frontends.length ? `<table><thead><tr><th>Name</th><th>Status</th><th>Listening on</th><th>Mode</th><th>Backends</th><th></th></tr></thead><tbody>${feRows}</tbody></table>`
+      ${d.frontends.length ? `<table id="fe-list"><thead><tr><th style="width:28px"></th><th>Name</th><th>Status</th><th>Listening on</th><th>Mode</th><th>Backends</th><th></th></tr></thead>${feRows}</table>${orderBar("frontend")}`
         : `<div class="empty">No frontends.</div>`}
       <p class="hint">A <b>shared frontend</b> adds a site to another frontend's IP:port, like pfSense: its ACLs and actions are merged into the primary frontend.</p></div>
     <div class="card table-wrap" style="margin-top:16px"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">Backends</h2>
         <a class="btn small primary" href="${base}/backend">+ Add backend</a></div>
-      ${d.backends.length ? `<table><thead><tr><th>Name</th><th>Status</th><th>Servers</th><th>Balance</th><th>Health check</th><th>Used by</th><th></th></tr></thead><tbody>${beRows}</tbody></table>`
+      ${d.backends.length ? `<table id="be-list"><thead><tr><th style="width:28px"></th><th>Name</th><th>Status</th><th>Servers</th><th>Balance</th><th>Health check</th><th>Used by</th><th></th></tr></thead>${beRows}</table>${orderBar("backend")}`
         : `<div class="empty">No backends.</div>`}</div>
     ${d.listens.length ? `<p class="hint">${d.listens.length} <span class="mono">listen</span> section${d.listens.length > 1 ? "s" : ""} (${esc(d.listens.join(", "))}): edit those on the Config tab.</p>` : ""}`;
+  sortable($("#fe-list"), "frontend", s, d.frontends.map((f) => f.name));
+  sortable($("#be-list"), "backend", s, d.backends.map((b) => b.name));
+}
+
+// Drag-to-reorder for the frontend / backend list (one <tbody> per section). The new order is written to
+// haproxy.cfg after a diff review; order doesn't change routing, so it is saved without a reload.
+function sortable(table, kind, s, names) {
+  if (!table) return;
+  const bar = $(`[data-order=${kind}]`);
+  const order = () => $$("tbody", table).map((tb) => tb.dataset.name);
+  const changed = () => bar.classList.toggle("hidden", order().join("\n") === names.join("\n"));
+  let dragged = null;
+  $$("tbody", table).forEach((tb) => {
+    const grip = $(".grip", tb);
+    grip.addEventListener("mousedown", () => { tb.draggable = true; });
+    grip.addEventListener("keydown", (e) => {
+      const to = e.key === "ArrowUp" ? tb.previousElementSibling : e.key === "ArrowDown" ? tb.nextElementSibling : null;
+      if (!to || to.tagName !== "TBODY") return;
+      e.preventDefault();
+      table.insertBefore(tb, e.key === "ArrowUp" ? to : to.nextSibling);
+      grip.focus(); changed();
+    });
+    tb.addEventListener("dragstart", (e) => { dragged = tb; tb.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", tb.dataset.name); });
+    tb.addEventListener("dragend", () => { tb.draggable = false; tb.classList.remove("dragging"); dragged = null; changed(); });
+    tb.addEventListener("dragover", (e) => {
+      if (!dragged || dragged === tb) return;
+      e.preventDefault();
+      const r = tb.getBoundingClientRect();
+      table.insertBefore(dragged, e.clientY > r.top + r.height / 2 ? tb.nextSibling : tb);
+    });
+  });
+  $("[data-order-undo]", bar).onclick = () => { names.forEach((n) => table.appendChild($$("tbody", table).find((tb) => tb.dataset.name === n))); changed(); };
+  $("[data-order-save]", bar).onclick = (e) => busy(e.target, async () => {
+    const p = await api(`/api/servers/${s.id}/sections/reorder`, { method: "POST", body: { kind, order: order() } });
+    if (!p.diff) return toast("Nothing changed.");
+    openModal(`<h2>Reorder ${kind}s</h2>
+      <p class="muted" style="margin-top:0"><span class="d-add-t">+${p.added}</span> <span class="d-del-t">−${p.removed}</span> lines in haproxy.cfg.
+        It is checked with <span class="mono">haproxy -c</span> first. The order doesn't change how HAProxy routes, so it is saved without a reload.</p>
+      ${diffHtml(p.diff)}
+      <div class="modal-actions"><button class="btn" id="rv-cancel">Cancel</button><button class="btn primary" id="rv-apply">Save</button></div>`);
+    $("#rv-cancel").onclick = closeModal;
+    $("#rv-apply").onclick = () => busy($("#rv-apply"), async () => {
+      const r = await api(`/api/servers/${s.id}/config`, { method: "POST", body: { content: p.content, mode: "save", source: "form", summary: p.summary, base_sha: p.base_sha, files: {} } });
+      closeModal();
+      if (!r.ok) return toast("Not saved: " + (r.steps.filter((x) => !x.ok).map((x) => x.step + ": " + ((x.stderr || x.stdout || "").trim().split("\n").pop())).join("; ") || "error"), "err");
+      toast(p.summary, "ok");
+      route();
+    });
+  });
 }
 
 // ----------------------------------------------------- editable tables ----

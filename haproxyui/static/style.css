@@ -223,3 +223,8 @@ pre.log-out span { display: block; padding: 0 12px; white-space: pre-wrap; word-
 table.rows { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 table.rows td { border-bottom-color: var(--line); }
 table.rows tbody tr:hover td { background: #27303d; }
+
+/* drag-to-reorder lists */
+.grip { background: none; border: 0; color: var(--muted, #8b95a7); cursor: grab; font-size: 16px; padding: 2px 4px; line-height: 1; }
+.grip:hover, .grip:focus-visible { color: var(--text, #e6e9ef); }
+tbody.dragging { opacity: .45; }

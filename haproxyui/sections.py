@@ -1173,6 +1173,36 @@ def _finish(lines, kind, model, certinfo, crtlists):
     return lines
 
 
+def reorder(cfg, kind, order):
+    """cfg with the frontends (with their shared frontends) or backends in `order`, a list of all their names.
+    Each section moves with the comment lines right above its header; other sections and the blank lines
+    between sections stay where they are."""
+    if kind not in ("frontend", "backend"):
+        raise LiveError("Only frontends and backends can be reordered")
+    lines = cfg.split("\n")
+    spans = [sp for sp in _spans(lines) if sp[0] == kind]
+    names = [sp[1] for sp in spans]
+    if sorted(order) != sorted(names) or len(set(names)) != len(names):
+        raise LiveError(f"The {kind}s changed meanwhile: refresh the page and try again")
+    chunks = []
+    for _, name, start, body_end in spans:
+        top = start
+        while top > 0 and lines[top - 1].startswith("#"):   # its comment block, with no blank line in between
+            top -= 1
+        chunks.append((name, top, body_end))
+    text = {name: lines[top:end] for name, top, end in chunks}
+    out, i, k = [], 0, 0
+    while i < len(lines):
+        if k < len(chunks) and i == chunks[k][1]:
+            out += text[order[k]]
+            i = chunks[k][2]
+            k += 1
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out)
+
+
 def references(cfg, backend):
     """Frontends and shared frontends that send traffic to `backend`."""
     p, out = parse(cfg), []
