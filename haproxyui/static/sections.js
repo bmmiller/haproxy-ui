@@ -301,7 +301,7 @@ async function sectionEditor(s, token, kind, name) {
       ${chk("cert_acl_more_cn", "Add ACL for the additional certificates' CommonName")}
       ${chk("cert_acl_more_san", "Add ACL for the additional certificates' Subject Alternative Names")}
       ${txt("ssl_options", "Advanced certificate-specific SSL options", { full: true, ph: "alpn h2,http/1.1 ciphers ECDHE+AESGCM ssl-min-ver TLSv1.2",
-        hint: "Options for these certificates only, separated by spaces: alpn, ciphers, ciphersuites, curves, ssl-min-ver, ssl-max-ver, no-ca-names, …" })}
+        hint: "Options for these certificates only, separated by spaces: alpn, ciphers, ciphersuites, curves, ssl-min-ver, ssl-max-ver, no-ca-names, … Options such as no-tls-tickets apply to a whole listen address: put them in its Other options." })}
       <p class="hint full" id="cert-note"></p>
     </div></fieldset>`;
   if (kind === "backend") html += `

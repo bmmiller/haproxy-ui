@@ -897,6 +897,38 @@ def _form_view(model):
     return _not_view(model)
 
 
+# The bind options HAProxy accepts on a crt-list line (per certificate), with whether each takes a value.
+CRTLIST_OPTS = {"alpn": 1, "ca-file": 1, "ca-verify-file": 1, "ciphers": 1, "ciphersuites": 1, "client-sigalgs": 1,
+                "crl-file": 1, "curves": 1, "ecdhe": 1, "npn": 1, "sigalgs": 1, "ssl-min-ver": 1, "ssl-max-ver": 1,
+                "verify": 1, "ocsp-update": 1, "allow-0rtt": 0, "no-alpn": 0, "no-ca-names": 0}
+PROTO_OPTS = {"no-sslv3", "no-tlsv10", "no-tlsv11", "no-tlsv12", "no-tlsv13",
+              "force-sslv3", "force-tlsv10", "force-tlsv11", "force-tlsv12", "force-tlsv13"}
+
+
+def _check_crtlist_opts(text):
+    """Certificate SSL options go on a crt-list line, which takes fewer keywords than a bind line: say which
+    don't fit, and what to use instead, before haproxy -c does."""
+    words, i, bad = text.split(), 0, []
+    while i < len(words):
+        w = words[i]
+        if w in CRTLIST_OPTS:
+            i += 1 + CRTLIST_OPTS[w]
+        else:
+            bad.append(w)
+            i += 1
+    if not bad:
+        return
+    proto = [w for w in bad if w in PROTO_OPTS]
+    other = [w for w in bad if w not in PROTO_OPTS]
+    msg = [f"Certificate SSL options: HAProxy doesn't allow {' '.join(bad)} per certificate (crt-list)."]
+    if proto:
+        msg.append(f"Instead of {' '.join(proto)}, use ssl-min-ver / ssl-max-ver, e.g. ssl-min-ver TLSv1.2.")
+    if other:
+        msg.append(f"{' '.join(other)} can go in the SSL listen address's Other options, where it applies to every certificate on it.")
+    msg.append("Allowed here: " + ", ".join(CRTLIST_OPTS) + ".")
+    raise LiveError(" ".join(msg))
+
+
 def _prepare(kind, model, certinfo, shared_certs=(), own_meta=False):
     """Fill in a frontend / shared frontend's generated parts from its form fields: the binds' crt lists,
     the certificate ACL lines and flags, crt-list settings, ACL Not flags and aclcrt_<name> in the conditions."""
@@ -912,6 +944,7 @@ def _prepare(kind, model, certinfo, shared_certs=(), own_meta=False):
         raise LiveError(f"SNI filter: host names separated by spaces, * and ! allowed: {sni!r}")
     if re.search(r"[#\[\]\n]", ssl_opts):
         raise LiveError("Certificate SSL options can't contain '#' or brackets")
+    _check_crtlist_opts(ssl_opts)
     model["cert_sni"], model["cert_ssl"], model["cert_ocsp"] = sni, ssl_opts, "on" if model.get("ocsp") else ""
     if (sni or ssl_opts or model.get("ocsp")) and not certs:
         raise LiveError("Pick a certificate for the SNI filter / OCSP / SSL options")
