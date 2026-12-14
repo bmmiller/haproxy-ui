@@ -133,6 +133,14 @@ function rowsHtml(id, cols, items, addLabel, opts = {}) {
       return `<td><select data-r="${i}" data-k="${c.key}">${opts.map(([ov, ol]) => `<option value="${esc(ov)}" ${val(v) === ov ? "selected" : ""}>${esc(ol)}</option>`).join("")}</select></td>`;
     }
     const ph = typeof c.ph === "function" ? c.ph(it) : c.ph || "";
+    // combo: a list of choices plus "Other…", which shows a text box. Without choices (not loaded yet), just the text box.
+    const choices = type === "combo" && c.options();
+    if (choices) {
+      const known = choices.some(([ov]) => ov === val(v));
+      return `<td><select data-r="${i}" data-k="${c.key}" data-combo>${choices.map(([ov, ol]) => `<option value="${esc(ov)}" ${val(v) === ov ? "selected" : ""}>${esc(ol)}</option>`).join("")}
+        <option value="__other" ${known ? "" : "selected"}>Other…</option></select>
+        <input data-r="${i}" data-k="${c.key}" data-other class="${known ? "hidden" : ""}" style="margin-top:4px" value="${esc(known ? "" : val(v))}" placeholder="${esc(ph)}"></td>`;
+    }
     return `<td><input data-r="${i}" data-k="${c.key}" value="${esc(val(v))}" placeholder="${esc(ph)}" ${c.type === "number" ? `inputmode="numeric"` : ""}></td>`;
   };
   return `<div class="table-wrap"><table class="rows" id="${id}"><thead><tr>${cols.map((c) => `<th style="${c.width ? `width:${c.width}` : ""}">${c.label}</th>`).join("")}<th style="width:${opts.confirm ? 124 : 92}px"></th></tr></thead><tbody>
@@ -156,6 +164,11 @@ function rowsTable(el, id, cols, items, addLabel, blank, onChange, opts = {}) {
       inp.addEventListener(ev, () => {
         const it = items[+inp.dataset.r], col = cols.find((c) => c.key === inp.dataset.k);
         it[inp.dataset.k] = inp.type === "checkbox" ? inp.checked : inp.value;
+        if (inp.dataset.combo != null) {
+          const other = inp.parentElement.querySelector("[data-other]");
+          other.classList.toggle("hidden", inp.value !== "__other");
+          if (inp.value === "__other") { it[inp.dataset.k] = other.value; other.focus(); }
+        }
         const redraw = col.onChange && col.onChange(it, inp);
         if (onChange) onChange();
         if (redraw) draw(); else markDirty();
@@ -269,7 +282,7 @@ async function sectionEditor(s, token, kind, name) {
 
   if (kind === "frontend") html += `
     <fieldset><legend>Listen addresses</legend><div id="binds"></div>
-      <p class="hint">Address <span class="mono">*</span> listens on every IP of the host. <b>SSL</b> listen addresses use the certificates picked under SSL offloading.</p></fieldset>`;
+      <p class="hint">Pick one of this host's addresses (as on the Network tab), <span class="mono">*</span> for all of them, or <b>Other…</b> to type one. <b>SSL</b> listen addresses use the certificates picked under SSL offloading.</p></fieldset>`;
   if (kind !== "backend") html += `
     <fieldset><legend><label class="legend-check"><input type="checkbox" id="ssl-use" ${useSsl ? "checked" : ""}>SSL offloading</label></legend>
       <p class="hint" id="ssl-off-note" style="margin:0"></p>
@@ -368,8 +381,10 @@ async function sectionEditor(s, token, kind, name) {
       m[k] = inp.type === "checkbox" ? inp.checked : k === "disabled" ? inp.value === "1" : inp.value;
     });
   });
-  if (kind === "frontend") rowsTable($("#binds"), "bind-rows", [
-    { key: "address", label: "Address", ph: "* or 192.168.1.50", width: "22%" },
+  // Listen address choices: the host's own IPs, from the Network tab's data (loaded below; a text box until then).
+  let addrChoices = null;
+  const drawBinds = kind === "frontend" && rowsTable($("#binds"), "bind-rows", [
+    { key: "address", label: "Address", type: "combo", options: () => addrChoices, ph: "* or 192.168.1.50", width: "30%" },
     { key: "port", label: "Port", ph: "443", width: "11%" },
     { key: "ssl", label: "SSL", type: "check", width: "60px", onChange: (it) => {
       if (it.ssl && !certMain()) setCertMain(certHome);
@@ -378,6 +393,15 @@ async function sectionEditor(s, token, kind, name) {
     } },
     { key: "options", label: "Other options", ph: "alpn h2,http/1.1" },
   ], m.bind, "Add listen address", () => ({ address: "*", port: "", ssl: false, options: "" }));
+  if (drawBinds) api(`/api/servers/${s.id}/network`).then((d) => {
+    const used = (a) => a.binds.filter((b) => !b.wildcard).map((b) => `${b.section.split(" ")[1]} :${b.port}`);
+    addrChoices = [["*", "* (every IPv4 address)"], ["[::]", ":: (every IPv6 and IPv4 address)"],
+      ...d.addresses.filter((a) => a.kind === "lan").map((a) => {
+        const u = used(a);
+        return [a.family === 6 ? `[${a.ip}]` : a.ip, `${a.ip}  (${a.iface || "?"}${u.length ? `, used by ${u.join(", ")}` : ""})`];
+      })];
+    drawBinds();
+  }).catch(() => {});   // no address list: the plain text box stays
 
   // ----- SSL offloading: certificates[0] is the main pick, the rest are "additional" rows
   let certMain = () => "", setCertMain = () => {}, certNote = () => {};

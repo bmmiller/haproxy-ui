@@ -191,7 +191,7 @@ and remove the `postgres` service.
 A server's **Frontends & backends** tab lists every `frontend` and `backend` in `haproxy.cfg`, each with a form
 modelled on the pfSense HAProxy package:
 
-- **Frontend:** listen addresses, SSL offloading (below), access control lists with presets like
+- **Frontend:** listen addresses (picked from the host's IPs, as on the Network tab, or typed), SSL offloading (below), access control lists with presets like
   *Host matches* or *Path starts with*, actions (pfSense's list: use backend, allow / deny / tarpit / auth, redirect,
   Lua actions and services, header add / set / delete / replace, set method / path / query / uri / status, for
   `http-request`, `http-response` and `http-after-response`, plus `tcp-request` / `tcp-response` accept, reject
