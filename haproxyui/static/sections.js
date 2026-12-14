@@ -127,6 +127,19 @@ async function tabSections(s, token, sub) {
     ${d.listens.length ? `<p class="hint">${d.listens.length} <span class="mono">listen</span> section${d.listens.length > 1 ? "s" : ""} (${esc(d.listens.join(", "))}): edit those on the Config tab.</p>` : ""}`;
   sortable($("#fe-list"), "frontend", s, d.frontends.map((f) => f.name));
   sortable($("#be-list"), "backend", s, d.backends.map((b) => b.name));
+  wanInfo(s.id).then((wan) => {
+    if (token !== routeToken) return;
+    let n = 0;
+    $$("#fe-list > tbody[data-name]").forEach((tb) => {
+      const list = wan[tb.dataset.name];
+      if (!list) return;
+      n++;
+      tb.classList.add("wan");
+      tb.querySelector("tr > td:nth-child(2) > a").insertAdjacentHTML("afterend", wanTag(list));
+    });
+    if (n) $("#fe-list").closest(".card").querySelector("p.hint").insertAdjacentHTML("beforeend",
+      ` Frontends marked ${wanTag()} listen on a WAN address (set on the <a href="#/server/${s.id}/network">Network</a> tab), so they are reachable from the internet.`);
+  });
 }
 
 // Drag-to-reorder for the frontend / backend list (one <tbody> per section). The new order is written to

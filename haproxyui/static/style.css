@@ -228,3 +228,14 @@ table.rows tbody tr:hover td { background: #27303d; }
 .grip { background: none; border: 0; color: var(--muted, #8b95a7); cursor: grab; font-size: 16px; padding: 2px 4px; line-height: 1; }
 .grip:hover, .grip:focus-visible { color: var(--text, #e6e9ef); }
 tbody.dragging { opacity: .45; }
+
+/* Frontends listening on a WAN (internet-facing) address: amber wash, accent bar, glowing WAN tag. */
+.wan-tag { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 1px 8px 1px 6px; vertical-align: 1px;
+  border-radius: 999px; font: 700 10.5px/16px system-ui, sans-serif; letter-spacing: .07em; color: #2a1300;
+  background: linear-gradient(135deg, #fbbf24, #f97316); box-shadow: 0 0 0 1px rgba(251,146,60,.45), 0 0 12px rgba(249,115,22,.4); }
+.wan-tag svg { flex: none; }
+tbody.wan > tr > td, .stbl tr.wan td, #net-tbl tr.wan td { background: rgba(245,158,11,.09); }
+.stbl tr.st-px.wan td { background: rgba(245,158,11,.15); }
+tbody.wan > tr:first-child > td:first-child, .stbl tr.st-px.wan td:first-child, #net-tbl tr.wan td:first-child { box-shadow: inset 3px 0 0 #f97316; }
+tbody.wan > tr.sub > td:first-child, .stbl tr.st-detail.wan td:first-child { box-shadow: inset 3px 0 0 rgba(249,115,22,.5); }
+tbody.wan > tr > td { border-bottom-color: rgba(245,158,11,.22); }

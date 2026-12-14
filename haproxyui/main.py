@@ -31,7 +31,7 @@ SESSION_MAX_AGE = 7 * 86400
 SERVER_FIELDS = ["name", "host", "ssh_port", "ssh_user", "ssh_key_path", "ssh_password", "use_sudo",
                  "stats_url", "stats_user", "stats_password", "service_name", "docker_container", "config_path",
                  "status_cmd", "start_cmd", "stop_cmd", "restart_cmd", "reload_cmd", "validate_cmd",
-                 "metrics_enabled", "checker_enabled", "autostart_enabled"]
+                 "metrics_enabled", "checker_enabled", "autostart_enabled", "wan_addresses"]
 SECRET_SERVER_FIELDS = ["ssh_password", "stats_password"]
 SECRET_SETTINGS = ["alert_telegram_token", "alert_smtp_password", "prometheus_token"]
 SECRET_CERT_FIELDS = ["dns_token", "eab_hmac_key"]
@@ -253,6 +253,11 @@ def _clean_server_body(body, existing=None):
             v = int(v or 22)
         elif f in ("use_sudo", "metrics_enabled", "checker_enabled", "autostart_enabled"):
             v = 1 if v in (True, 1, "1", "true", "on") else 0
+        elif f == "wan_addresses":
+            try:
+                v = netinfo.clean_wan(v)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
         else:
             v = "" if v is None else str(v).strip()
         data[f] = v

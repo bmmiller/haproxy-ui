@@ -167,6 +167,11 @@ Notes:
 * **Subnet clash:** if your LAN already uses `172.30.0.0/24`, change the subnet and HAProxyUI's fixed address
   (`172.30.0.10`) in `docker-compose.yml`, and the matching addresses in `haproxy.cfg` (`stats socket`, `haproxyui_acme`).
 * Backend servers on your LAN need nothing special: HAProxy reaches them through the VM's own routing.
+* **WAN addresses:** tick the **WAN** box on the Network tab for each IP that faces the internet (the one your
+  router forwards to). Frontends listening on it, either directly or through a `*` bind, get an amber
+  **WAN** tag and row in Live stats and in Frontends & backends, so you can see what's exposed at a glance. Until you tick
+  one, public IPv4 addresses count as WAN. You can also set the list in the server's settings (**WAN addresses**,
+  space-separated, or `none`).
 
 ## Where data is stored
 

@@ -196,6 +196,9 @@ function serverForm(s) {
       ${inp("ssh_password", "Password", { type: "password", secret: true, ph: s.has_ssh_password ? "•••••• (unchanged)" : "" })}
       <div class="full">${chk("use_sudo", "Run commands with sudo -n")}</div>
     </div></fieldset>
+    <fieldset><legend>Network</legend><div class="form-grid">
+      ${inp("wan_addresses", "WAN addresses", { full: true, ph: "blank = public IPv4 addresses", hint: "The host's internet-facing IPs, space-separated, or <b>none</b>. Frontends listening on them are highlighted. Easier to set with the WAN checkboxes on the Network tab." })}
+    </div></fieldset>
     <fieldset><legend>Services</legend><div class="row" style="gap:22px">
       ${chk("metrics_enabled", "Collect metrics")}${chk("checker_enabled", "Backend checker + alerts")}${chk("autostart_enabled", "Auto start if down")}
     </div></fieldset>
@@ -267,6 +270,23 @@ ${r.state}` : ""), r.ok ? "ok" : "err");
 // (sessions and a status icon each) and, from the runtime API, the client connections on each server.
 const statsPrefs = JSON.parse(localStorage.getItem("statsPrefs") || '{"clients":true,"details":false}');
 
+// Frontends that listen on a WAN (internet-facing) address, from the Network tab's data. Cached for a minute
+// per server; wanInfo.drop(id) forgets it after a change. Resolves {} when the addresses can't be read.
+const WAN_GLOBE = `<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M1.8 8h12.4M8 1.7c-2.1 2.3-2.1 10.3 0 12.6M8 1.7c2.1 2.3 2.1 10.3 0 12.6" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>`;
+function wanInfo(id) {
+  const c = wanInfo.cache[id];
+  if (c && Date.now() - c.ts < 60000) return c.p;
+  const p = api(`/api/servers/${id}/network`).then((d) => d.wan_frontends || {}, () => ({}));
+  wanInfo.cache[id] = { ts: Date.now(), p };
+  return p;
+}
+wanInfo.cache = {};
+wanInfo.drop = (id) => { delete wanInfo.cache[id]; };
+function wanTag(list) {
+  const tip = list ? `Listens on a WAN address, so it is reachable from the internet:&#10;${list.map(esc).join("&#10;")}` : "Internet-facing address";
+  return `<span class="wan-tag" title="${tip}">${WAN_GLOBE}WAN</span>`;
+}
+
 function statusIcon(r) {
   const s = (r.status || "").toUpperCase();
   const [cls, glyph] = s === "NO CHECK" ? ["nocheck", "✓"] : s.startsWith("UP") && s.includes("/") ? ["warn", "✓"]
@@ -292,7 +312,7 @@ async function tabStats(s, token) {
         <label class="check"><input type="checkbox" id="st-details" ${statsPrefs.details ? "checked" : ""}>Details</label>
         <span class="muted" id="upd"></span></div></div>
     <div id="tbl"></div>`;
-  let d = null;
+  let d = null, wan = {};
   const sessCell = (cur, lim) => `${fmtNum(cur ?? 0)}${lim ? ` <span class="muted">/ ${fmtNum(lim)}</span>` : ""}`;
 
   const render = () => {
@@ -319,7 +339,7 @@ async function tabStats(s, token) {
     let html = `<div class="stats-cols">`;
     if (fronts.length) {
       html += `<div class="sblock"><table class="stbl"><thead><tr><th>Frontends</th><th class="num">Sessions</th><th class="c">Status</th><th></th></tr></thead><tbody>`
-        + fronts.map((r) => `<tr class="st-px"><td>${esc(r.proxy)}</td><td class="num">${sessCell(r.scur, r.slim)}</td><td class="c">${statusIcon(r)}</td><td></td></tr>${detailRow(r)}`).join("")
+        + fronts.map((r) => `<tr class="st-px${wan[r.proxy] ? " wan" : ""}"><td>${esc(r.proxy)}${wan[r.proxy] ? wanTag(wan[r.proxy]) : ""}</td><td class="num">${sessCell(r.scur, r.slim)}</td><td class="c">${statusIcon(r)}</td><td></td></tr>${detailRow(r, wan[r.proxy] ? "wan" : "")}`).join("")
         + `</tbody></table></div>`;
     }
     for (const b of backends) {
@@ -374,8 +394,11 @@ haproxy.cfg not changed` + (r.state ? `; ${r.state}` : "") : (r.stdout || r.stde
   const pref = (k) => (e) => { statsPrefs[k] = e.target.checked; localStorage.setItem("statsPrefs", JSON.stringify(statsPrefs)); k === "clients" ? load(false) : render(); };
   $("#st-clients").onchange = pref("clients");
   $("#st-details").onchange = pref("details");
+  const loadWan = () => wanInfo(s.id).then((w) => { if (token !== routeToken) return; wan = w; render(); });
+  loadWan();
   await load(false).catch((e) => toast(e.message, "err"));
   every(10000, () => load(false), token);
+  every(60000, loadWan, token);
 }
 
 function backendServerForm(s, backend, row, done) {
@@ -501,14 +524,27 @@ async function tabNetwork(s) {
       + (d.missing.length ? `<div class="card lvl-critical" style="margin-bottom:12px">These bind lines use an address this host doesn't have.
           HAProxy won't start with them until the IP is added to the host:<br>${d.missing.map((b) =>
             `<span class="mono">${esc(b.section)}: bind ${esc(b.addr)}:${esc(b.port)}</span>`).join("<br>")}</div>` : "")
-      + `<div class="card table-wrap"><table><thead><tr><th>Address</th><th>Interface</th><th>Type</th><th>HAProxy listening</th><th></th></tr></thead><tbody>
-      ${rows.map((a) => `<tr><td class="mono">${esc(a.ip)}<span class="muted">/${a.prefix}</span></td><td class="mono">${esc(a.iface || "–")}</td>
-        <td>${a.kind === "lan" ? `IPv${a.family}` : `<span class="muted">Docker</span>`}</td><td>${bindTxt(a)}</td>
+      + `<div class="card table-wrap"><table id="net-tbl"><thead><tr><th>Address</th><th>Interface</th><th>Type</th><th title="Internet-facing. Frontends listening here are marked WAN.">WAN</th><th>HAProxy listening</th><th></th></tr></thead><tbody>
+      ${rows.map((a) => `<tr class="${a.wan ? "wan" : ""}"><td class="mono">${esc(a.ip)}<span class="muted">/${a.prefix}</span>${a.wan ? wanTag() : ""}</td><td class="mono">${esc(a.iface || "–")}</td>
+        <td>${a.kind === "lan" ? `IPv${a.family}` : `<span class="muted">Docker</span>`}</td>
+        <td>${a.kind === "lan" ? `<input type="checkbox" data-wan="${esc(a.ip)}" ${a.wan ? "checked" : ""} title="Internet-facing">` : ""}</td><td>${bindTxt(a)}</td>
         <td><button class="btn small" data-bind="${esc(a.family === 6 ? `[${a.ip}]` : a.ip)}" title="Copy a bind line for this address">Copy bind</button></td></tr>`).join("")
-        || `<tr><td colspan="5" class="empty">No LAN addresses found.</td></tr>`}</tbody></table></div>
+        || `<tr><td colspan="6" class="empty">No LAN addresses found.</td></tr>`}</tbody></table></div>
       <p class="hint">${hidden ? `${hidden} Docker / internal address${hidden > 1 ? "es" : ""} hidden. ` : ""}Read from ${esc(s.docker_container ? `the ${s.docker_container} container (network: ${d.network_mode || "?"})` : s.host === "local" ? "this machine" : s.host)}.
         <b>*</b> = a bind on all addresses (<span class="mono">bind *:443</span>); green = a bind on this address only.
-        To give a site its own IP, add the IP to the VM, then use <span class="mono">bind &lt;ip&gt;:443 …</span> in that site's frontend.</p>`;
+        To give a site its own IP, add the IP to the VM, then use <span class="mono">bind &lt;ip&gt;:443 …</span> in that site's frontend.<br>
+        <b>WAN</b>: tick the addresses that face the internet (the ones your router forwards to). Frontends listening on them, directly or with
+        <span class="mono">*</span>, are highlighted in Live stats and Frontends &amp; backends.${d.wan_mode === "auto" ? " Until you tick one, public IPv4 addresses count as WAN." : ""}</p>`;
+    $$("[data-wan]").forEach((box) => box.onchange = async () => {
+      const ips = $$("[data-wan]").filter((x) => x.checked).map((x) => x.dataset.wan);
+      try {
+        await api(`/api/servers/${s.id}`, { method: "PUT", body: { wan_addresses: ips.length ? ips.join(" ") : "none" } });
+        s.wan_addresses = ips.length ? ips.join(" ") : "none";
+        wanInfo.drop(s.id);
+        toast(ips.length ? `WAN addresses: ${ips.join(", ")}` : "No WAN addresses", "ok");
+      } catch (e) { toast(e.message, "err"); }
+      draw();
+    });
     $$("[data-bind]").forEach((b) => b.onclick = () => {
       const line = `bind ${b.dataset.bind}:443 ssl crt /usr/local/etc/haproxy/certs/ alpn h2,http/1.1`;
       (navigator.clipboard ? navigator.clipboard.writeText(line) : Promise.reject()).then(() => toast("Copied: " + line, "ok"), () => prompt("Copy this line:", line));

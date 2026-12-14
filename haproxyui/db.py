@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS servers (
     metrics_enabled INTEGER NOT NULL DEFAULT 1,
     checker_enabled INTEGER NOT NULL DEFAULT 1,
     autostart_enabled INTEGER NOT NULL DEFAULT 0,
+    wan_addresses TEXT NOT NULL DEFAULT '',      -- IPs that face the internet; '' = public IPs, 'none' = none
     created_at DOUBLE PRECISION NOT NULL
 );
 
@@ -134,6 +135,7 @@ CREATE TABLE IF NOT EXISTS users (
 # Columns added after a table first shipped (CREATE TABLE IF NOT EXISTS won't add them to an existing table).
 MIGRATIONS = [
     "ALTER TABLE certificates ADD COLUMN IF NOT EXISTS last_log TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE servers ADD COLUMN IF NOT EXISTS wan_addresses TEXT NOT NULL DEFAULT ''",
 ]
 
 DEFAULT_SETTINGS = {

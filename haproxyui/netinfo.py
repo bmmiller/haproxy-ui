@@ -96,6 +96,52 @@ def _is_ip(s):
         return False
 
 
+def clean_wan(value):
+    """Normalise the WAN addresses setting: '' (public IPs), 'none', or space-separated IPs."""
+    words = re.split(r"[\s,]+", str(value or "").strip().strip("[]"))
+    words = [w.strip("[]") for w in words if w]
+    if not words:
+        return ""
+    if [w.lower() for w in words] == ["none"]:
+        return "none"
+    out = []
+    for w in words:
+        try:
+            ip = str(ipaddress.ip_address(w))
+        except ValueError:
+            raise ValueError(f"WAN addresses: '{w}' is not an IP address. Leave blank for public IPs, or use 'none'.")
+        if ip not in out:
+            out.append(ip)
+    return " ".join(out)
+
+
+def is_wan(addr, setting):
+    """True if this address faces the internet. Blank setting = public IPv4 addresses."""
+    setting = (setting or "").strip()
+    if setting == "none":
+        return False
+    if setting:
+        return addr["ip"] in setting.split()
+    ip = ipaddress.ip_address(addr["ip"])
+    return ip.version == 4 and ip.is_global
+
+
+def wan_frontends(addrs):
+    """{section name: ['ip:port', ...]} for each frontend / listen section that listens on a WAN address."""
+    out = {}
+    for a in addrs:
+        if not a.get("wan"):
+            continue
+        ip = f"[{a['ip']}]" if a["family"] == 6 else a["ip"]
+        for b in a["binds"]:
+            name = b["section"].split(" ", 1)[1]
+            out.setdefault(name, [])
+            label = f"{ip}:{b['port']}" + (" (all addresses)" if b["wildcard"] else "")
+            if label not in out[name]:
+                out[name].append(label)
+    return out
+
+
 def parse_binds(cfg):
     """[{section, addr, port}] for every bind address in frontend/listen sections. addr '' = all IPv4."""
     binds, section = [], None
@@ -121,13 +167,17 @@ def parse_binds(cfg):
     return binds
 
 
-def summary(server):
-    """Addresses with the binds that cover them, plus binds on addresses this host doesn't have."""
-    mode = network_mode(server)
+def read_addresses(server):
     res = remote.run(server, _host_cmd(server, PROC_CMD), timeout=20)
     if not res.ok:
         raise NetError((res.err or res.out).strip() or f"exit {res.code}")
-    addrs = parse_addresses(res.out)
+    return parse_addresses(res.out)
+
+
+def summary(server):
+    """Addresses with the binds that cover them, plus binds on addresses this host doesn't have."""
+    mode = network_mode(server)
+    addrs = read_addresses(server)
 
     cfg = remote.read_file(server, server.get("config_path") or "")
     binds = parse_binds(cfg.out) if cfg.ok else []
@@ -135,6 +185,7 @@ def summary(server):
     have = {a["ip"] for a in addrs}
     for a in addrs:
         a["kind"] = "docker" if DOCKER_IFACE.match(a["iface"] or "") else "lan"
+        a["wan"] = a["kind"] == "lan" and is_wan(a, server.get("wan_addresses"))
         a["binds"] = []
         for b in binds:
             wild = b["addr"] in (WILDCARD_V4 if a["family"] == 4 else WILDCARD_V6)
@@ -148,5 +199,7 @@ def summary(server):
     if mode and mode != "host":
         warning = (f"The HAProxy container uses the '{mode}' network, so these are the container's own addresses, "
                    "not the VM's. Use network_mode: host to bind the VM's IPs.")
+    setting = (server.get("wan_addresses") or "").strip()
     return {"network_mode": mode, "warning": warning, "addresses": addrs, "missing": missing,
-            "config_read": cfg.ok}
+            "config_read": cfg.ok, "wan_mode": "none" if setting == "none" else "manual" if setting else "auto",
+            "wan_frontends": wan_frontends(addrs)}
