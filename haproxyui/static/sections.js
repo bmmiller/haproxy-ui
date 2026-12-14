@@ -94,12 +94,14 @@ async function tabSections(s, token, sub) {
       <td>${status(f)}</td><td>${binds(f)}</td><td>${esc(f.mode || "–")}</td>
       <td class="mono">${esc([...targets(f), f.default_backend ? f.default_backend + " (default)" : ""].filter(Boolean).join(", ") || "–")}</td>
       <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/shared?primary=${encodeURIComponent(f.name)}">+ Shared</a>
+        <a class="btn small" href="${base}/frontend?copy=${encodeURIComponent(f.name)}" title="New frontend with the same settings">Copy</a>
         <a class="btn small" href="${base}/frontend/${encodeURIComponent(f.name)}">Edit</a></td></tr>`
       + shared.map((x) => `<tr class="sub"><td></td><td>↳ <a href="${base}/shared/${encodeURIComponent(x.name)}">${esc(x.name)}</a>
           <span class="badge">shared</span>${x.description ? `<div class="muted">${esc(x.description)}</div>` : ""}</td>
         <td></td><td class="muted">uses ${esc(f.name)}</td><td></td>
         <td class="mono">${esc(targets(x).join(", ") || "–")}</td>
-        <td class="num"><a class="btn small" href="${base}/shared/${encodeURIComponent(x.name)}">Edit</a></td></tr>`).join("") + `</tbody>`;
+        <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/shared?copy=${encodeURIComponent(x.name)}" title="New shared frontend with the same settings">Copy</a>
+          <a class="btn small" href="${base}/shared/${encodeURIComponent(x.name)}">Edit</a></td></tr>`).join("") + `</tbody>`;
   }).join("");
   const beRows = d.backends.map((b) => {
     const chk = b.httpchk != null ? `HTTP ${b.httpchk || ""}` : b.ssl_hello_chk ? "SSL hello" : b.server.some((x) => x.check) ? "Basic (TCP)" : "none";
@@ -109,7 +111,8 @@ async function tabSections(s, token, sub) {
       <td>${b.server.map((x) => `<div class="mono">${esc(x.name)} ${esc(x.address + (x.port ? ":" + x.port : ""))}${x.mode !== "active" ? ` <span class="badge MAINT">${esc(x.mode)}</span>` : ""}${x.ssl ? ` <span class="badge">SSL</span>` : ""}</div>`).join("") || `<span class="muted">no servers</span>`}</td>
       <td>${esc((b.balance || "–").split(" ")[0])}</td><td>${esc(chk)}</td>
       <td class="mono">${u.length ? esc(u.join(", ")) : `<span class="muted">unused</span>`}</td>
-      <td class="num"><a class="btn small" href="${base}/backend/${encodeURIComponent(b.name)}">Edit</a></td></tr></tbody>`;
+      <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/backend?copy=${encodeURIComponent(b.name)}" title="New backend with the same settings">Copy</a>
+        <a class="btn small" href="${base}/backend/${encodeURIComponent(b.name)}">Edit</a></td></tr></tbody>`;
   }).join("");
   $("#tab").innerHTML = `
     <div class="card table-wrap"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">Frontends</h2>
@@ -287,7 +290,10 @@ async function sectionEditor(s, token, kind, name) {
   const isNew = !name;
   const orig = isNew ? null : list.find((x) => x.name === name);
   if (!isNew && !orig) { $("#tab").innerHTML = `<div class="card empty">No ${esc(kind)} named ${esc(name)} in haproxy.cfg. <a href="${base}">Back to the list</a></div>`; return; }
-  const m = JSON.parse(JSON.stringify(orig || {
+  // Copy: a new section with everything from another one except its name, which gets _COPY (then _COPY2, …).
+  const copyOf = isNew && query.get("copy") ? list.find((x) => x.name === query.get("copy")) : null;
+  const copyName = (n) => { let c = `${n}_COPY`, i = 2; while (list.some((x) => x.name === c)) c = `${n}_COPY${i++}`; return c; };
+  const m = JSON.parse(JSON.stringify(orig || (copyOf && { ...copyOf, name: copyName(copyOf.name), shared: undefined }) || {
     frontend: { name: "", description: "", disabled: false, mode: "http", bind: [{ address: "*", port: "80", ssl: false, options: "" }],
       certificates: [], cert_acl_cn: false, cert_acl_san: false, cert_acl_more_cn: false, cert_acl_more_san: false,
       sni_filter: "", ocsp: false, ssl_options: "", acl: [], action: [], errorfile: [], default_backend: "", maxconn: "", timeout_client: "", timeout_http_request: "",
@@ -299,6 +305,13 @@ async function sectionEditor(s, token, kind, name) {
       certificates: [], cert_acl_cn: false, cert_acl_san: false, cert_acl_more_cn: false, cert_acl_more_san: false,
       sni_filter: "", ocsp: false, ssl_options: "", acl: [], action: [], other: "" },
   }[kind]));
+  if (copyOf && kind === "shared") {   // its ACLs are merged into the same primary frontend: names must differ
+    const ren = {};
+    (m.acl || []).forEach((a) => { ren[a.name] = ren[a.name] || `${a.name}_COPY`; a.name = ren[a.name]; });
+    (m.action || []).forEach((a) => {
+      a.condition = (a.condition || "").replace(/(^|[\s!])([A-Za-z0-9_.:-]+)(?=\s|$)/g, (w, pre, n) => pre + (ren[n] || n));
+    });
+  }
   const acls = (m.acl || []).map(aclToForm), actions = (m.action || []).map(actionToForm);
   const backends = d.backends.map((b) => b.name);
   const title = { frontend: "frontend", backend: "backend", shared: "shared frontend" }[kind];
@@ -323,8 +336,11 @@ async function sectionEditor(s, token, kind, name) {
   };
   const modeSel = sel("mode", "Mode", [["", "Inherit from defaults"], ["http", "http (layer 7)"], ["tcp", "tcp (layer 4)"]]);
 
-  let html = `<div class="page-head" style="margin-bottom:12px"><div><h2 style="margin:0;font-size:18px">${isNew ? `New ${title}` : `Edit ${title} <span class="mono">${esc(name)}</span>`}</h2>
+  let html = `<div class="page-head" style="margin-bottom:12px"><div><h2 style="margin:0;font-size:18px">${copyOf ? `New ${title}: copy of <span class="mono">${esc(copyOf.name)}</span>` : isNew ? `New ${title}` : `Edit ${title} <span class="mono">${esc(name)}</span>`}</h2>
       <div class="muted"><a href="${base}">← Frontends &amp; backends</a></div></div></div>
+    ${copyOf && kind === "frontend" && (m.bind || []).length ? `<div class="card lvl-warning" style="margin-bottom:12px">This copy listens on the same addresses as
+      <span class="mono">${esc(copyOf.name)}</span>. Change them below (or set Status to Disabled) before saving: two frontends on one IP:port
+      make HAProxy split connections between them at random.</div>` : ""}
     <form id="sec-form" class="grid" style="gap:16px" onsubmit="return false">
     <fieldset><legend>${kind === "backend" ? "Backend server pool" : "General"}</legend><div class="form-grid">
       ${txt("name", "Name", { ph: kind === "backend" ? "organizr_pool" : "organizr-LAN" })}${txt("description", "Description")}

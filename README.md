@@ -263,6 +263,9 @@ The green ✓ on an ACL or action row saves the form (after the diff review) wit
 solid green on rows you have changed. A form only rewrites the lines whose value changed. Comments, blank lines and directives the form doesn't model
 stay where they are; the form shows those under **Advanced**. Every save shows the diff first and goes through
 the same `haproxy -c` check, backup and reload as the Config tab, and it is recorded in the change log.
+**Copy** on a frontend, shared frontend or backend opens a new one with the same settings, named `<name>_COPY`
+(`_COPY2`, … if taken), to edit before saving. A copied frontend gets the same listen addresses, so change them
+(or disable it) first; a copied shared frontend's ACLs get `_COPY` too, since its primary already has the originals.
 To reorder frontends or backends in haproxy.cfg, drag them by the ⠿ handle on the Frontends & backends tab (or
 focus the handle and use ↑ ↓), then **Save order…**. Each section moves with its shared frontends and the comment
 lines right above it. The order doesn't change routing, so it's saved without a reload.
