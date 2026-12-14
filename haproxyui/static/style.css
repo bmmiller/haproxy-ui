@@ -239,3 +239,9 @@ tbody.wan > tr > td, .stbl tr.wan td, #net-tbl tr.wan td { background: rgba(245,
 tbody.wan > tr:first-child > td:first-child, .stbl tr.st-px.wan td:first-child, #net-tbl tr.wan td:first-child { box-shadow: inset 3px 0 0 #f97316; }
 tbody.wan > tr.sub > td:first-child, .stbl tr.st-detail.wan td:first-child { box-shadow: inset 3px 0 0 rgba(249,115,22,.5); }
 tbody.wan > tr > td { border-bottom-color: rgba(245,158,11,.22); }
+
+/* Frontend list: one line per use_backend rule, "backend if(acl)", as in pfSense. */
+.route { font-family: var(--mono); font-size: 12.5px; line-height: 1.6; white-space: nowrap; }
+.route-be { color: var(--cyan); }
+.route-if { color: var(--muted); }
+.route-if b { color: var(--text); font-weight: 600; }

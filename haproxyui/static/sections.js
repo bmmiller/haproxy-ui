@@ -84,7 +84,19 @@ async function tabSections(s, token, sub) {
     ...d.shared.filter((x) => x.action.some((a) => a.type === "use_backend" && a.params === b)).map((x) => x.name)];
   const status = (x) => x.disabled ? `<span class="pill"><span class="dot"></span>disabled</span>` : `<span class="pill on"><span class="dot green"></span>active</span>`;
   const binds = (f) => f.bind.map((b) => `<div class="mono">${esc((b.address || "*") + (b.port ? ":" + b.port : ""))}${b.ssl ? ` <span class="badge">SSL</span>` : ""}</div>`).join("") || `<span class="muted">none</span>`;
-  const targets = (x) => [...new Set(x.action.filter((a) => a.type === "use_backend").map((a) => a.params))];
+  // One line per use_backend rule, like pfSense: "app_pool if(acl1 !acl2)", then the default backend.
+  const beLink = (n) => `<a class="route-be" href="${base}/backend/${encodeURIComponent(n)}">${esc(n)}</a>`;
+  const routes = (x, dflt) => {
+    // Conditions arrive as the form shows them; ACLs marked Not get their ! back, as HAProxy evaluates them.
+    const nots = new Set((x.acl || []).filter((a) => a.not).map((a) => a.name));
+    const real = (c) => c.split(/\s+/).map((w) => nots.has(w) ? "!" + w : w.startsWith("!") && nots.has(w.slice(1)) ? w.slice(1) : w).join(" ");
+    const lines = x.action.filter((a) => a.type === "use_backend").map((a) => {
+      const c = (a.condition || "").trim(), unless = /^unless\s/.test(c), cond = real(c.replace(/^(if|unless)\s+/, ""));
+      return `<div class="route">${beLink(a.params)}${cond ? ` <span class="route-if">${unless ? "unless" : "if"}(<b>${esc(cond)}</b>)</span>` : ""}</div>`;
+    });
+    if (dflt) lines.push(`<div class="route">${beLink(dflt)} <span class="muted">(default)</span></div>`);
+    return lines.join("") || `<span class="muted">–</span>`;
+  };
   const grip = `<td><button type="button" class="grip" title="Drag (or focus and use ↑ ↓) to reorder">⠿</button></td>`;
   const orderBar = (kind) => `<div class="row order-bar hidden" data-order="${kind}" style="justify-content:flex-end;gap:8px;margin-top:8px">
       <span class="muted">New order not saved.</span><button class="btn small" data-order-undo>Undo</button><button class="btn small primary" data-order-save>Save order…</button></div>`;
@@ -92,14 +104,14 @@ async function tabSections(s, token, sub) {
     const shared = d.shared.filter((x) => x.primary === f.name);
     return `<tbody data-name="${esc(f.name)}"><tr>${grip}<td><a href="${base}/frontend/${encodeURIComponent(f.name)}"><b>${esc(f.name)}</b></a>${f.description ? `<div class="muted">${esc(f.description)}</div>` : ""}</td>
       <td>${status(f)}</td><td>${binds(f)}</td><td>${esc(f.mode || "–")}</td>
-      <td class="mono">${esc([...targets(f), f.default_backend ? f.default_backend + " (default)" : ""].filter(Boolean).join(", ") || "–")}</td>
+      <td>${routes(f, f.default_backend)}</td>
       <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/shared?primary=${encodeURIComponent(f.name)}">+ Shared</a>
         <a class="btn small" href="${base}/frontend?copy=${encodeURIComponent(f.name)}" title="New frontend with the same settings">Copy</a>
         <a class="btn small" href="${base}/frontend/${encodeURIComponent(f.name)}">Edit</a></td></tr>`
       + shared.map((x) => `<tr class="sub"><td></td><td>↳ <a href="${base}/shared/${encodeURIComponent(x.name)}">${esc(x.name)}</a>
           <span class="badge">shared</span>${x.description ? `<div class="muted">${esc(x.description)}</div>` : ""}</td>
         <td></td><td class="muted">uses ${esc(f.name)}</td><td></td>
-        <td class="mono">${esc(targets(x).join(", ") || "–")}</td>
+        <td>${routes(x)}</td>
         <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/shared?copy=${encodeURIComponent(x.name)}" title="New shared frontend with the same settings">Copy</a>
           <a class="btn small" href="${base}/shared/${encodeURIComponent(x.name)}">Edit</a></td></tr>`).join("") + `</tbody>`;
   }).join("");
