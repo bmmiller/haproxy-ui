@@ -108,6 +108,49 @@ def fetch_stats(server, timeout=8.0):
     return parse_csv(r.text)
 
 
+VERSION_RE = re.compile(r"(?:HAProxy version|^Version:)\s*([0-9][^\s,<]*)(?:[,\s]+(?:released\s+)?([0-9]{4}/[0-9]{2}/[0-9]{2}))?", re.M)
+RELEASE_RE = re.compile(r"^Release_date:\s*(\S+)", re.M)
+
+
+def parse_version(text):
+    """{'version', 'released'} from `show info`, the stats page or `haproxy -v` output, or None."""
+    m = VERSION_RE.search(text or "")
+    if not m:
+        return None
+    rel = RELEASE_RE.search(text)
+    return {"version": m.group(1), "released": rel.group(1) if rel else (m.group(2) or "")}
+
+
+def fetch_version(server, timeout=8.0):
+    """The running HAProxy's version: the runtime API (`show info`), else the stats page header,
+    else `haproxy -v` in the container / on the host. Adds 'source'. Raises StatsError if none works."""
+    errors = []
+    url = (server.get("stats_url") or "").strip()
+    if _is_socket(server):
+        res = runtime_cmd(server, "show info")
+        v = parse_version(res.out) if res.ok else None
+        if v:
+            return v | {"source": "runtime API"}
+        errors.append("show info: " + ((res.err or res.out).strip()[:120] or "no version in output"))
+    elif url:
+        auth = (server["stats_user"], server.get("stats_password") or "") if server.get("stats_user") else None
+        try:
+            r = httpx.get(re.sub(r";csv.*$", "", url), auth=auth, timeout=timeout, verify=False)
+            v = parse_version(r.text) if r.status_code == 200 else None
+            if v:
+                return v | {"source": "stats page"}
+            errors.append(f"stats page: HTTP {r.status_code}" if r.status_code != 200 else "stats page hides the version")
+        except httpx.HTTPError as e:
+            errors.append(f"stats page: {type(e).__name__}")
+    ctr = (server.get("docker_container") or "").strip()
+    res = remote.run(server, f"docker exec {shlex.quote(ctr)} haproxy -v" if ctr else "haproxy -v", timeout=15)
+    v = parse_version(res.out) if res.ok else None
+    if v:
+        return v | {"source": "haproxy -v"}
+    errors.append("haproxy -v: " + ((res.err or res.out).strip()[:120] or f"exit {res.code}"))
+    raise StatsError("; ".join(errors))
+
+
 def summarize(rows):
     """Small roll-up used by the dashboard cards."""
     servers = [r for r in rows if r["svname"] not in ("FRONTEND", "BACKEND")]

@@ -148,15 +148,24 @@ async function pageServers(_, token) {
   $("#add").onclick = () => serverForm();
   const servers = await api("/api/servers");
   if (token !== routeToken) return;
-  $("#list").innerHTML = servers.length ? `<table><thead><tr><th>Name</th><th>Managed as</th><th>Stats source</th><th>Metrics</th><th>Checker</th><th>Auto start</th><th></th></tr></thead><tbody>
+  $("#list").innerHTML = servers.length ? `<table><thead><tr><th>Name</th><th>Managed as</th><th>Stats source</th><th>HAProxy version</th><th>Metrics</th><th>Checker</th><th>Auto start</th><th></th></tr></thead><tbody>
     ${servers.map((s) => `<tr><td><a href="#/server/${s.id}">${esc(s.name)}</a></td>
       <td class="mono">${esc(s.docker_container ? "docker: " + s.docker_container : (s.host === "local" ? "local: " : "ssh: ") + (s.host === "local" ? s.service_name : `${s.ssh_user}@${s.host}`))}</td>
       <td class="mono">${esc(s.stats_url || "–")}</td>
+      <td class="mono" data-ver="${s.id}"><span class="muted">…</span></td>
       <td>${s.metrics_enabled ? "✓" : "–"}</td><td>${s.checker_enabled ? "✓" : "–"}</td><td>${s.autostart_enabled ? "✓" : "–"}</td>
       <td class="num"><button class="btn small" data-test="${s.id}">Test</button> <button class="btn small" data-edit="${s.id}">Edit</button></td></tr>`).join("")}
     </tbody></table>` : `<div class="empty">No servers yet.</div>`;
   $$("[data-edit]").forEach((b) => b.onclick = () => serverForm(servers.find((s) => s.id == b.dataset.edit)));
   $$("[data-test]").forEach((b) => b.onclick = () => busy(b, () => testServer(b.dataset.test)));
+  // HAProxy's own version, per server (read through the runtime API, stats page or `haproxy -v`)
+  servers.forEach((s) => api(`/api/servers/${s.id}/version`).then((v) => {
+    const td = $(`[data-ver="${s.id}"]`);
+    if (!td) return;
+    td.innerHTML = v.version
+      ? `<span title="HAProxy ${esc(v.version)}${v.released ? ", released " + esc(v.released) : ""} (read via ${esc(v.source)})">${esc(v.version.replace(/-.*$/, ""))}</span>`
+      : `<span class="muted" title="${esc(v.error || "")}">unknown</span>`;
+  }, () => {}));
 }
 
 async function testServer(id) {

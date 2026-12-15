@@ -359,6 +359,25 @@ async def server_stats(server_id: int, refresh: bool = False, clients: bool = Fa
             "runtime_enabled": (s["stats_url"] or "").startswith("socket:")}
 
 
+_VERSIONS = {}  # server id -> (time, result); HAProxy's version rarely changes, so ask at most every 5 minutes
+
+
+@app.get("/api/servers/{server_id}/version")
+async def server_version(server_id: int, refresh: bool = False, user=Depends(require_user)):
+    """Version of the HAProxy that runs on this server (not HAProxyUI's)."""
+    s = _get_server(server_id)
+    hit = _VERSIONS.get(server_id)
+    if hit and not refresh and time.time() - hit[0] < 300 and hit[1].get("key") == (s["stats_url"], s["docker_container"]):
+        return hit[1]
+    try:
+        out = await run_in_threadpool(haproxy.fetch_version, s)
+    except haproxy.StatsError as e:
+        out = {"version": "", "error": str(e)}
+    out["key"] = (s["stats_url"], s["docker_container"])
+    _VERSIONS[server_id] = (time.time(), out)
+    return out
+
+
 @app.get("/api/servers/{server_id}/network")
 async def server_network(server_id: int, user=Depends(require_user)):
     """IP addresses of the host HAProxy runs on, and the bind lines that listen on each."""
