@@ -8,6 +8,7 @@ import posixpath
 import re
 import secrets
 import shlex
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -552,7 +553,25 @@ async def get_config(server_id: int, user=Depends(require_user)):
     res = await run_in_threadpool(remote.read_file, s, s["config_path"])
     if not res.ok:
         raise HTTPException(502, f"Could not read {s['config_path']}: {res.err.strip()}")
-    return {"path": s["config_path"], "content": res.out}
+    return {"path": s["config_path"], "content": res.out, "sha": _sha(res.out)}
+
+
+def _sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+@app.get("/api/servers/{server_id}/config/sha")
+async def get_config_sha(server_id: int, user=Depends(require_user)):
+    """Fingerprint of haproxy.cfg, polled by open pages so they notice changes made elsewhere."""
+    s = _get_server(server_id)
+    res = await run_in_threadpool(remote.read_file, s, s["config_path"])
+    if not res.ok:
+        raise HTTPException(502, f"Could not read {s['config_path']}: {res.err.strip()}")
+    return {"sha": _sha(res.out)}
+
+
+# One save at a time per server: the "unchanged since you loaded it" check and the write must not interleave.
+_save_locks: dict[int, threading.Lock] = {}
 
 
 def _validate_at(server, path):
@@ -581,9 +600,10 @@ async def save_config(server_id: int, request: Request, user=Depends(require_use
         steps = []
         old = remote.read_file(s, path)
         old = old.out if old.ok else None
-        if base_sha and (old is None or hashlib.sha256(old.encode()).hexdigest() != base_sha):
-            steps.append({"step": "check", "ok": False, "stdout": "",
-                          "stderr": "haproxy.cfg changed since this edit was prepared. Nothing was saved: reload the page and redo the edit."})
+        if base_sha and (old is None or _sha(old) != base_sha):
+            steps.append({"step": "check", "ok": False, "stdout": "", "conflict": True,
+                          "stderr": "haproxy.cfg changed since you loaded it (another tab, browser or user saved a change). "
+                                    "Nothing was saved, so that change is kept. Load the latest config and redo your edit."})
             return False, steps, old
         # Generated crt-list files are named by their content, so writing them never changes what the running
         # HAProxy loads; the config that uses them is validated next.
@@ -622,7 +642,7 @@ async def save_config(server_id: int, request: Request, user=Depends(require_use
         return True, steps, old
 
     def work_logged():
-        with live.tracking() as cmds:
+        with _save_locks.setdefault(server_id, threading.Lock()), live.tracking() as cmds:
             ok, steps, old = work()
             change = None
             if mode != "validate" and any(st["step"] == "install" for st in steps):
@@ -689,7 +709,7 @@ async def get_sections(server_id: int, user=Depends(require_user)):
         raise HTTPException(502, f"Could not read {s['config_path']}: {res.err.strip()}")
     parsed = sections.parse(res.out)
     folders, _ = await run_in_threadpool(certs.scan_installed, s, _crt_paths(parsed))
-    return {"path": s["config_path"], "cert_folders": folders, **parsed}
+    return {"path": s["config_path"], "cert_folders": folders, "sha": _sha(res.out), **parsed}
 
 
 def _crt_paths(parsed):

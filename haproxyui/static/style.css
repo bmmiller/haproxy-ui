@@ -245,3 +245,6 @@ tbody.wan > tr > td { border-bottom-color: rgba(245,158,11,.22); }
 .route-be { color: var(--cyan); }
 .route-if { color: var(--muted); }
 .route-if b { color: var(--text); font-weight: 600; }
+
+/* "haproxy.cfg changed elsewhere" notice on the Config and Frontends & backends tabs */
+.stale-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; border-color: rgba(245,158,11,.55); background: rgba(245,158,11,.08); }

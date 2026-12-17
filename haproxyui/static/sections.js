@@ -73,9 +73,9 @@ const BALANCE = [
 const val = (v) => (v == null ? "" : String(v));
 
 // ------------------------------------------------------------ list view ----
-async function tabSections(s, token, sub) {
+async function tabSections(s, token, sub, quiet = false) {
   if (sub[0] && sub[0] !== "list") return sectionEditor(s, token, sub[0], sub[1] ? decodeURIComponent(sub[1]) : null);
-  $("#tab").innerHTML = `<div class="empty">Reading haproxy.cfg…</div>`;
+  if (!quiet) $("#tab").innerHTML = `<div class="empty">Reading haproxy.cfg…</div>`;
   let d;
   try { d = await api(`/api/servers/${s.id}/sections`); } catch (e) { $("#tab").innerHTML = `<div class="card empty lvl-critical">${esc(e.message)}</div>`; return; }
   if (token !== routeToken) return;
@@ -126,7 +126,7 @@ async function tabSections(s, token, sub) {
       <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/backend?copy=${encodeURIComponent(b.name)}" title="New backend with the same settings">Copy</a>
         <a class="btn small" href="${base}/backend/${encodeURIComponent(b.name)}">Edit</a></td></tr></tbody>`;
   }).join("");
-  $("#tab").innerHTML = `
+  $("#tab").innerHTML = `<div id="sec-stale"></div>
     <div class="card table-wrap"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">Frontends</h2>
         <div class="row"><a class="btn small" href="${base}/shared">+ Add shared frontend</a><a class="btn small primary" href="${base}/frontend">+ Add frontend</a></div></div>
       ${d.frontends.length ? `<table id="fe-list"><thead><tr><th style="width:28px"></th><th>Name</th><th>Status</th><th>Listening on</th><th>Mode</th><th>Backends</th><th></th></tr></thead>${feRows}</table>${orderBar("frontend")}`
@@ -152,6 +152,22 @@ async function tabSections(s, token, sub) {
     if (n) $("#fe-list").closest(".card").querySelector("p.hint").insertAdjacentHTML("beforeend",
       ` Frontends marked ${wanTag()} listen on a WAN address (set on the <a href="#/server/${s.id}/network">Network</a> tab), so they are reachable from the internet.`);
   });
+  // Changes saved elsewhere (Config tab, another browser or user) redraw the list in place, unless a
+  // reorder is in progress here: then say so and let the user pick.
+  const w = tabSections.watch;
+  if (w && w.token === token) { w.sha = d.sha; return; }
+  tabSections.watch = Object.assign(watchConfig(s, token, d.sha, async () => {
+    if ($(".dragging") || $$("[data-order]").some((b) => !b.classList.contains("hidden"))) {
+      $("#sec-stale").innerHTML = staleBanner("haproxy.cfg was changed elsewhere while you were reordering. Saving the new order still keeps that change.",
+        `<button class="btn small primary" id="st-reload">Show latest (drop new order)</button>`);
+      $("#st-reload").onclick = () => tabSections(s, token, sub, true);
+      return;
+    }
+    const y = scrollY;
+    await tabSections(s, token, sub, true);
+    scrollTo(0, y);
+    toast("haproxy.cfg changed elsewhere: list updated.");
+  }), { token });
 }
 
 // Drag-to-reorder for the frontend / backend list (one <tbody> per section). The new order is written to
@@ -705,5 +721,15 @@ async function sectionEditor(s, token, kind, name) {
     const p = await preview(true);
     p.deleted = true;
     confirmApply(p, "save_reload", e.target);
+  });
+  // A change saved elsewhere while this form is open: the form still shows what was loaded, so say so.
+  // Saving rewrites only this section on top of the latest file, so other changes are kept.
+  $("#tab").insertAdjacentHTML("afterbegin", `<div id="sec-stale"></div>`);
+  const what = kind === "shared" ? "shared frontend" : kind;
+  watchConfig(s, token, d.sha, () => {
+    $("#sec-stale").innerHTML = staleBanner(`haproxy.cfg was changed elsewhere since you opened this form. Saving replaces only this ${what}'s
+      settings and keeps the other change, but if this ${what} itself was changed, reload the form first or that change is undone.`,
+      `<button class="btn small primary" id="st-reload">Reload form (drop my edits)</button>`);
+    $("#st-reload").onclick = () => route();
   });
 }

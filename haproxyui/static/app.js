@@ -95,8 +95,30 @@ function route() {
 }
 
 function every(ms, fn, token) {
-  refreshTimer = setInterval(() => { if (token === routeToken) fn(); else clearInterval(refreshTimer); }, ms);
+  const id = setInterval(() => { if (token === routeToken) fn(); else clearInterval(id); }, ms);
+  refreshTimer = id;
 }
+
+// Pages that show haproxy.cfg poll its fingerprint, so a change saved anywhere else (the Config tab, the
+// form editor, another browser or user) shows up without refreshing the page. onChange runs once per change.
+function watchConfig(s, token, sha, onChange) {
+  const w = { sha, busy: false };
+  w.check = async () => {
+    if (document.hidden || w.busy || token !== routeToken) return;
+    w.busy = true;
+    try {
+      const r = await api(`/api/servers/${s.id}/config/sha`);
+      if (token === routeToken && w.sha && r.sha !== w.sha) { w.sha = r.sha; await onChange(r.sha); }
+    } catch { /* unreachable for a moment: try again next time */ } finally { w.busy = false; }
+  };
+  every(5000, w.check, token);
+  watchConfig.current = w;
+  return w;
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && watchConfig.current) watchConfig.current.check(); });
+
+const staleBanner = (msg, buttons) => `<div class="card stale-banner"><span class="dot amber"></span><span>${msg}</span>
+  <span class="row" style="margin-left:auto">${buttons}</span></div>`;
 
 // ------------------------------------------------------------ dashboard ----
 async function pageDashboard(_, token) {
@@ -616,7 +638,7 @@ function cfgHighlight(text) {
   }).join("");
 }
 
-async function tabConfig(s) {
+async function tabConfig(s, token) {
   const st = tabConfig.state ||= {};
   if (st.server !== s.id) Object.assign(st, { server: s.id, mode: "view", draft: null });
   $("#tab").innerHTML = `<div class="grid cfg-grid">
@@ -625,6 +647,7 @@ async function tabConfig(s) {
         <div class="seg"><button data-view="view">Current config</button><button data-view="edit">Edit</button></div>
         <div class="row"><span id="dirty" class="pill hidden"><span class="dot amber"></span>unsaved edits</span>
           <span class="muted mono" id="cfg-meta"></span><button class="btn small" id="cfg-refresh">Refresh</button></div></div>
+      <div id="cfg-stale"></div>
       <div id="cfg-view" class="cfg-view">Loading…</div>
       <div id="cfg-edit" class="hidden"><textarea id="cfg" class="code" spellcheck="false"></textarea>
         <div class="row" style="margin-top:10px">
@@ -642,8 +665,26 @@ async function tabConfig(s) {
         <div id="changes" class="change-list"></div></div>
       <div class="card" style="margin-top:14px"><h2>Backups</h2><div class="hint" style="margin-bottom:8px">Made on each save. Click one to load it into the editor.</div><div id="backups" class="mono"></div></div>
     </div></div>`;
-  let current = "";
-  const setDirty = () => { st.draft = $("#cfg").value; $("#dirty").classList.toggle("hidden", st.draft === current); };
+  // st.draft: editor text that differs from the file, or null. st.base: fingerprint of the file the draft
+  // was started from. Saving sends it, so a draft made before someone else's change can't silently undo it.
+  let current = "", sha = "", watcher = null;
+  const setDirty = () => {
+    const v = $("#cfg").value;
+    if (v === current) { st.draft = null; st.base = sha; } else { if (st.draft == null) st.base = sha; st.draft = v; }
+    $("#dirty").classList.toggle("hidden", st.draft == null);
+    showStale();
+  };
+  const showStale = () => {
+    const stale = st.draft != null && st.base && st.base !== sha;
+    $("#cfg-stale").innerHTML = stale ? staleBanner(`haproxy.cfg was changed elsewhere (form editor, another tab or user) after you started editing.
+      Saving your edits now would undo that change, so it is blocked.`,
+      `<button class="btn small" id="st-review">Review</button><button class="btn small primary" id="st-latest">Load latest (drop my edits)</button>
+       <button class="btn small ghost" id="st-keep" title="Save will replace the file with your text, undoing the other change">Keep my edits</button>`) : "";
+    if (!stale) return;
+    $("#st-latest").onclick = () => { st.draft = null; $("#cfg").value = current; setDirty(); };
+    $("#st-keep").onclick = () => { st.base = sha; showStale(); toast("Your edits are based on the latest file now. Review before saving: it will undo the other change."); };
+    $("#st-review").onclick = () => $("#review").click();
+  };
   const setMode = (m) => {
     st.mode = m;
     $$("[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === m));
@@ -653,10 +694,12 @@ async function tabConfig(s) {
   const loadCfg = async (keepDraft = true) => {
     try {
       const d = await api(`/api/servers/${s.id}/config`);
-      current = d.content;
+      current = d.content; sha = d.sha;
+      if (watcher) watcher.sha = sha;
       $("#cfg-view").innerHTML = cfgHighlight(current);
       $("#cfg-meta").textContent = `${d.path} · ${current.replace(/\n$/, "").split("\n").length} lines`;
-      $("#cfg").value = keepDraft && st.draft != null ? st.draft : current;
+      if (!keepDraft) st.draft = null;
+      $("#cfg").value = st.draft != null ? st.draft : current;
       setDirty();
     } catch (e) { $("#cfg-view").innerHTML = `<div class="empty lvl-critical">${esc(e.message)}</div>`; }
   };
@@ -682,7 +725,8 @@ async function tabConfig(s) {
   };
   const review = async () => (await api(`/api/servers/${s.id}/config/diff`, { method: "POST", body: { content: $("#cfg").value } }));
   const apply = async (mode, btn) => busy(btn, async () => {
-    const r = await api(`/api/servers/${s.id}/config`, { method: "POST", body: { content: $("#cfg").value, mode } });
+    const r = await api(`/api/servers/${s.id}/config`, { method: "POST", body: { content: $("#cfg").value, mode, base_sha: st.base || sha } });
+    if (r.steps.some((x) => x.conflict)) await loadCfg();   // shows the "changed elsewhere" banner
     $("#steps").innerHTML = r.steps.map((x) => `<div style="margin-top:12px"><b>${esc(x.step)}</b> <span class="${x.ok ? "" : "lvl-critical"}">${x.ok ? "ok" : "failed"}</span>
       ${x.command ? `<span class="muted mono"> $ ${esc(x.command)}</span>` : ""}${x.backup ? `<span class="muted mono"> backup: ${esc(x.backup)}</span>` : ""}
       ${((x.stdout || "") + (x.stderr || "")).trim() ? `<pre class="out">${esc(((x.stdout || "") + "\n" + (x.stderr || "")).trim())}</pre>` : ""}</div>`).join("");
@@ -723,6 +767,13 @@ async function tabConfig(s) {
   });
   setMode(st.mode);
   await Promise.all([loadCfg(), loadChanges().catch(() => {}), loadBackups().catch(() => {})]);
+  if (token !== routeToken) return;
+  watcher = watchConfig(s, token, sha, async () => {
+    const had = st.draft != null;
+    await loadCfg();
+    loadChanges().catch(() => {}); loadBackups().catch(() => {});
+    if (!had) toast("haproxy.cfg changed elsewhere: showing the latest version.");
+  });
 }
 
 async function tabEvents(s, token) {
