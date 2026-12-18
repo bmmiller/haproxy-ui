@@ -292,12 +292,23 @@ async function pageServer(parts, token) {
   const tabs = { stats: "Live stats", sections: "Frontends & backends", metrics: "Metrics", network: "Network", config: "Config", events: "Events" };
   view.innerHTML = `<div class="page-head"><div><h1>${esc(s.name)}</h1>
       <div class="muted mono">${esc(s.docker_container ? "docker container " + s.docker_container : s.host === "local" ? "local " + s.service_name : s.ssh_user + "@" + s.host)} · ${esc(s.config_path)}</div></div>
-    <div class="row"><span id="svc-state" class="pill"><span class="dot"></span>checking…</span>
+    <div class="row"><span id="stats-links" class="row" style="gap:6px"></span><span id="svc-state" class="pill"><span class="dot"></span>checking…</span>
       ${["reload", "restart", "start", "stop"].map((a) => `<button class="btn small ${a === "stop" ? "danger" : ""}" data-act="${a}">${a[0].toUpperCase() + a.slice(1)}</button>`).join("")}
       <button class="btn small" id="edit">Edit</button></div></div>
     <div class="tabs">${Object.entries(tabs).map(([k, v]) => `<a href="#/server/${id}/${k}" class="${k === tab ? "active" : ""}">${v}</a>`).join("")}</div>
     <div id="tab"></div>`;
   $("#edit").onclick = () => serverForm(s);
+  // Links to HAProxy's own stats page(s), found in haproxy.cfg (a frontend with stats enable / stats uri).
+  // A wildcard bind gets the host this UI was opened on: HAProxy and HAProxyUI usually share it.
+  api(`/api/servers/${id}/stats-pages`).then((r) => {
+    const links = r.pages.map((p) => {
+      const b = p.binds.find((x) => x.host) || p.binds[0];
+      const host = b.host || (s.host && s.host !== "local" ? s.host : location.hostname);
+      const url = `${b.ssl ? "https" : "http"}://${host.includes(":") ? `[${host}]` : host}:${b.port}${p.uri}`;
+      return `<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener" title="HAProxy's built-in stats page (frontend ${esc(p.proxy)}): ${esc(url)}">${r.pages.length > 1 ? esc(p.proxy) : "HAProxy stats"} ↗</a>`;
+    });
+    if (links.length && $("#stats-links")) $("#stats-links").innerHTML = links.join("");
+  }, () => {});
   const checkSvc = async () => {
     try {
       const r = await api(`/api/servers/${id}/action/status`, { method: "POST" });

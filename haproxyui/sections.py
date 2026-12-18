@@ -1213,3 +1213,43 @@ def references(cfg, backend):
         if any(a["type"] == "use_backend" and a["params"] == backend for a in sh["action"]):
             out.append(sh["name"] + " (shared)")
     return out
+
+
+# ------------------------------------------------------------ stats pages ----
+
+def stats_pages(cfg):
+    """HAProxy's own stats web pages in the config: [{"proxy", "uri", "binds": [{"host", "port", "ssl"}]}].
+
+    A frontend or listen section serves one when it has `stats enable` or `stats uri`. host is None for a
+    wildcard bind (*, 0.0.0.0, ::), where the address the UI itself was reached on is the best guess."""
+    lines = cfg.split("\n")
+    out = []
+    for kind, name, start, body_end in _spans(lines):
+        if kind not in ("frontend", "listen"):
+            continue
+        enabled, uri, binds = False, None, []
+        for i in range(start + 1, body_end):
+            words = _split_comment(lines[i])[0].split()
+            if not words:
+                continue
+            if words[0] == "stats" and len(words) > 1:
+                if words[1] == "enable":
+                    enabled = True
+                elif words[1] == "uri" and len(words) > 2:
+                    enabled, uri = True, words[2]
+                elif words[1] == "disable":
+                    enabled = False
+            elif words[0] == "bind" and len(words) > 1:
+                for addr in words[1].split(","):
+                    addr = re.sub(r"^(ipv4@|ipv6@|tcp@|tcp4@|tcp6@)", "", addr)
+                    if "/" in addr.split(":")[0] or addr.startswith(("unix@", "abns@", "fd@", "sockpair@", "quic")):
+                        continue
+                    host, _, port = addr.rpartition(":")
+                    host = host.strip("[]")
+                    if not port.isdigit():
+                        continue
+                    binds.append({"host": None if host in ("", "*", "0.0.0.0", "::") else host,
+                                  "port": int(port), "ssl": "ssl" in words[2:]})
+        if enabled and binds:
+            out.append({"proxy": name, "uri": uri or "/haproxy?stats", "binds": binds})
+    return out

@@ -565,6 +565,14 @@ def _sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+@app.get("/api/servers/{server_id}/stats-pages")
+async def get_stats_pages(server_id: int, user=Depends(require_user)):
+    """HAProxy's own stats web pages configured in haproxy.cfg, for a link in the UI."""
+    s = _get_server(server_id)
+    res = await run_in_threadpool(remote.read_file, s, s["config_path"])
+    return {"pages": sections.stats_pages(res.out) if res.ok else []}
+
+
 @app.get("/api/servers/{server_id}/config/sha")
 async def get_config_sha(server_id: int, user=Depends(require_user)):
     """Fingerprint of haproxy.cfg, polled by open pages so they notice changes made elsewhere."""
