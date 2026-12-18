@@ -1,4 +1,7 @@
-# Publishing a GitHub release builds the HAProxyUI image and pushes it to GitHub Container Registry.
+# Pushing a version tag (git tag -m v2027.1.1 v2027.1.1 && git push origin v2027.1.1) builds the HAProxyUI image,
+# pushes it to GitHub Container Registry, then publishes the GitHub release for that tag, with the commits since
+# the previous tag as its notes. A tag made on GitHub (Releases → Draft a new release) works too: the release you
+# publish there is kept, not replaced.
 #
 # Versions are YYYY.M.N: year, month (1–12, no leading zero), and the release number within that month.
 #
@@ -11,20 +14,24 @@
 name: Release image
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v[0-9]*", "[0-9]*"]
 
 permissions:
-  contents: read
-  packages: write
+  contents: write      # publish the GitHub release
+  packages: write      # push the image
+
+concurrency:
+  group: release-${{ github.ref_name }}
 
 jobs:
   image:
     runs-on: ubuntu-latest
     steps:
       # actions/checkout can't fetch from SHA-256 repositories like this one; plain git clone can.
+      # Full history (without file contents) so the release notes can list the commits since the previous tag.
       - name: Check out the release tag
-        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+        run: git clone --filter=blob:none --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
 
       # No leading zeros (2027.1.1, not 2027.01.1), so each month has one image tag (:2027.1).
       - name: Version from the release tag
@@ -36,7 +43,7 @@ jobs:
             exit 1
           fi
           final=true
-          if [[ "$v" == *-* || "${{ github.event.release.prerelease }}" == "true" ]]; then final=false; fi
+          if [[ "$v" == *-* ]]; then final=false; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "month=$(echo "${v%%-*}" | cut -d. -f1,2)" >> "$GITHUB_OUTPUT"
           echo "final=$final" >> "$GITHUB_OUTPUT"
@@ -72,3 +79,28 @@ jobs:
             VERSION=${{ steps.ver.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # After the image is pushed, so a published release always has its image. A release that already exists
+      # (published by hand on GitHub) is left as it is.
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          FINAL: ${{ steps.ver.outputs.final }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving it as it is."
+            exit 0
+          fi
+          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --match '[0-9]*' "$TAG^" 2>/dev/null || true)
+          {
+            echo "Image: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/haproxy-ui:$VERSION\`"
+            echo
+            echo "## Changes${prev:+ since $prev}"
+            echo
+            git log --no-merges --format='- %s' ${prev:+"$prev.."}"$TAG"
+          } > notes.md
+          flags=()
+          [[ "$FINAL" == "true" ]] || flags+=(--prerelease)
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md "${flags[@]}"

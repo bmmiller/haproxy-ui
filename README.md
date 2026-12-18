@@ -496,9 +496,16 @@ is well, `docker volume rm <project>_vibeproxyui-data` frees the old volume.
 
 ## Releasing
 
-Publish a GitHub release with a `YYYY.M.N` tag such as `2026.12.1` or `2027.1.1`, without leading zeros
-(Releases → Draft a new release → create the tag; N starts at 1 each month). The `Release image` workflow builds the image for `linux/amd64`, stamps the
-version into it and pushes the tags to `ghcr.io/bmmiller/haproxy-ui`.
+Push a `vYYYY.M.N` tag such as `v2026.12.1` or `v2027.1.1`, without leading zeros (N starts at 1 each month):
+
+```sh
+git tag -m v2027.1.1 v2027.1.1 && git push origin v2027.1.1
+```
+
+The `Release image` workflow builds the image for `linux/amd64`, stamps the version into it, pushes the tags to
+`ghcr.io/bmmiller/haproxy-ui`, then publishes the GitHub release with the commits since the previous tag as its notes.
+A tag with a suffix (`v2027.1.2-rc.1`) becomes a pre-release and doesn't move `latest`. Creating the tag on GitHub
+(Releases → Draft a new release) also works; the release you publish there is kept.
 
 ## License
 
