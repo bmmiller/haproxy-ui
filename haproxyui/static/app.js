@@ -638,52 +638,6 @@ function cfgHighlight(text) {
   }).join("");
 }
 
-// Under every bind line that loads certificates (crt or crt-list), show what it really loads: a crt-list
-// file's certificates live in that file, not in haproxy.cfg, so they are easy to miss otherwise.
-const LOCK = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M4 7V5a4 4 0 1 1 8 0v2h.5A1.5 1.5 0 0 1 14 8.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 13.5v-5A1.5 1.5 0 0 1 3.5 7H4zm1.5 0h5V5a2.5 2.5 0 0 0-5 0v2z"/></svg>`;
-async function showBindCerts(s, sha) {
-  const c = showBindCerts.cache ||= {};
-  if (c.key !== `${s.id}:${sha}`) { c.key = `${s.id}:${sha}`; c.data = api(`/api/servers/${s.id}/config/certs`).catch((e) => ({ error: e.message })); }
-  const d = await c.data;
-  $$("#cfg-view .crt-box").forEach((b) => b.remove());
-  const row = (path, sni, opts, isDefault) => {
-    const ci = (d.certs || {})[path] || {};
-    const names = [...new Set([ci.cn, ...(ci.san || [])].filter(Boolean))];
-    const days = ci.not_after ? Math.floor((ci.not_after * 1000 - Date.now()) / 86400000) : null;
-    const exp = days == null ? `<span class="muted">expiry unknown</span>`
-      : `<span class="${days < 0 ? "lvl-critical" : days < 14 ? "lvl-critical" : days < 30 ? "lvl-warning" : "crt-ok"}">${days < 0 ? "EXPIRED" : `expires in ${days} day${days === 1 ? "" : "s"}`}</span>
-         <span class="muted">(${new Date(ci.not_after * 1000).toLocaleDateString()})</span>`;
-    return `<div class="crt-row"><span class="crt-ico">${LOCK}</span>
-      <div><div><span class="crt-file" title="${esc(path)}">${esc(path.split("/").pop())}</span>${isDefault ? ` <span class="badge" title="Used when the client's SNI matches no other line, or sends none">default</span>` : ""}
-        <span class="muted mono crt-dir">${esc(path.slice(0, path.lastIndexOf("/") + 1))}</span></div>
-        <div class="crt-meta">${names.length ? `<span>certificate for <b>${esc(names.join(", "))}</b></span>` : !(d.certs || {})[path] ? `<span class="lvl-critical">not found or not readable</span>` : ""}
-        ${sni.length ? `<span>served for SNI ${sni.map((n) => `<span class="crt-sni">${esc(n)}</span>`).join(" ")}</span>` : `<span class="muted">served for any name it matches</span>`}
-        ${opts ? `<span class="muted mono">[${esc(opts)}]</span>` : ""} ${exp}</div></div></div>`;
-  };
-  $$("#cfg-view .ln").forEach((ln) => {
-    const t = ln.querySelector(".t"), code = t.textContent.split(" #")[0];
-    if (!/^\s*bind\s/.test(code)) return;
-    const boxes = [];
-    for (const m of code.matchAll(/(?<!\S)(crt-list|crt)\s+(\S+)/g)) {
-      const [, kind, ref] = m;
-      t.innerHTML = t.innerHTML.replace(esc(ref), `<span class="crt-ref" title="${kind === "crt-list" ? "The certificates are listed in this file: see below" : "Certificate: see below"}">${esc(ref)}</span>`);
-      if (d.error) { boxes.push(`<div class="crt-head lvl-critical">Couldn't read the certificates: ${esc(d.error)}</div>`); continue; }
-      if (kind === "crt") {
-        const files = ref.endsWith("/") ? (d.folders?.[ref] || []) : [ref];
-        boxes.push(`<div class="crt-head">${LOCK} ${ref.endsWith("/") ? `Certificates in folder <span class="mono">${esc(ref)}</span>` : "Certificate"} loaded by this bind</div>${files.map((f) => row(f, [], "", false)).join("") || `<div class="muted">No certificates found there.</div>`}`);
-        continue;
-      }
-      const l = d.crt_lists?.[ref] || { error: "not read" };
-      const rows = [];
-      (l.entries || []).forEach((e) => (e.folder ? d.folders?.[e.cert] || [] : [e.cert]).forEach((f) => rows.push(row(f, e.sni, e.opts, !rows.length))));
-      boxes.push(`<div class="crt-head">${LOCK} Certificates loaded by this bind, from crt-list <span class="mono">${esc(ref.split("/").pop())}</span>
-        <span class="muted">· ${rows.length} certificate${rows.length === 1 ? "" : "s"}${ref.includes("/crt-lists/") ? " · written by HAProxyUI from the frontend's SSL offloading settings" : ""}</span></div>
-        ${l.error ? `<div class="lvl-critical">Couldn't read ${esc(ref)}: ${esc(l.error)}</div>` : rows.join("") || `<div class="muted">The file lists no certificates.</div>`}`);
-    }
-    if (boxes.length) ln.insertAdjacentHTML("afterend", `<div class="crt-box">${boxes.join("")}</div>`);
-  });
-}
-
 async function tabConfig(s, token) {
   const st = tabConfig.state ||= {};
   if (st.server !== s.id) Object.assign(st, { server: s.id, mode: "view", draft: null });
@@ -743,7 +697,6 @@ async function tabConfig(s, token) {
       current = d.content; sha = d.sha;
       if (watcher) watcher.sha = sha;
       $("#cfg-view").innerHTML = cfgHighlight(current);
-      showBindCerts(s, sha);
       $("#cfg-meta").textContent = `${d.path} · ${current.replace(/\n$/, "").split("\n").length} lines`;
       if (!keepDraft) st.draft = null;
       $("#cfg").value = st.draft != null ? st.draft : current;
