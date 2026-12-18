@@ -4,14 +4,18 @@ HTTP-01: HAProxy forwards /.well-known/acme-challenge/ to HAProxyUI, which serve
          files certbot writes into ACME_WEBROOT.
 DNS-01:  Cloudflare API token (needed for wildcard certificates).
 """
+import contextlib
 import datetime
+import glob
 import hashlib
 import logging
 import os
 import posixpath
 import re
 import shlex
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -20,7 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from . import alerts, changes, db, live, remote
+from . import alerts, changes, db, live, remote, secretstore
 
 log = logging.getLogger("haproxyui.certs")
 
@@ -160,7 +164,37 @@ def validate_domains(domains):
 
 # ------------------------------------------------------------- certbot ----
 
-def _certbot_cmd(cert, force=False):
+@contextlib.contextmanager
+def _dns_credentials(cert):
+    """certbot's Cloudflare plugin only reads its API token from a file. The file exists only while certbot
+    runs: in a private 0700 folder, in memory (/dev/shm) where available, mode 0600, deleted afterwards.
+    The token itself is stored encrypted (see secretstore)."""
+    if cert["challenge"] != "dns-cloudflare":
+        yield None
+        return
+    shm = "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
+    d = tempfile.mkdtemp(prefix="haproxyui-cf-", dir=shm)
+    try:
+        path = os.path.join(d, "cloudflare.ini")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"dns_cloudflare_api_token = {secretstore.decrypt(cert.get('dns_token'))}\n")
+        yield path
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def remove_plain_credentials():
+    """Delete the cloudflare-<id>.ini files older versions left in the Let's Encrypt folder."""
+    for f in glob.glob(os.path.join(LE_DIR, "cloudflare-*.ini")):
+        try:
+            os.remove(f)
+            log.info("removed plain-text credentials file %s", f)
+        except OSError as e:
+            log.warning("could not remove %s: %s", f, e)
+
+
+def _certbot_cmd(cert, force=False, cred=None):
     domains = [d for d in cert["domains"].split(",") if d]
     server_url = ACME_SERVERS.get(cert["acme_server"], cert["acme_server"])
     cmd = [CERTBOT, "certonly", "--non-interactive", "--agree-tos",
@@ -171,13 +205,8 @@ def _certbot_cmd(cert, force=False):
     cmd += ["-m", cert["email"]] if cert.get("email") else ["--register-unsafely-without-email"]
     cmd += ["--force-renewal"] if force else ["--keep-until-expiring"]
     if cert.get("eab_kid"):
-        cmd += ["--eab-kid", cert["eab_kid"], "--eab-hmac-key", cert.get("eab_hmac_key") or ""]
+        cmd += ["--eab-kid", cert["eab_kid"], "--eab-hmac-key", secretstore.decrypt(cert.get("eab_hmac_key"))]
     if cert["challenge"] == "dns-cloudflare":
-        cred = os.path.join(LE_DIR, f"cloudflare-{cert['id']}.ini")
-        os.makedirs(LE_DIR, exist_ok=True)
-        with open(cred, "w") as f:
-            f.write(f"dns_cloudflare_api_token = {cert.get('dns_token') or ''}\n")
-        os.chmod(cred, 0o600)
         cmd += ["--dns-cloudflare", "--dns-cloudflare-credentials", cred,
                 "--dns-cloudflare-propagation-seconds", "30"]
     else:
@@ -373,11 +402,12 @@ def _issue(cert_id, force, user):
         _log(cert_id, "Certificate not found")
         return {"ok": False, "output": "Certificate not found"}
     db.execute("UPDATE certificates SET status='running', last_attempt=? WHERE id=?", (time.time(), cert_id))
-    cmd = _certbot_cmd(cert, force=force)
-    _log(cert_id, f"{'Renewing' if force else 'Requesting'} '{cert['name']}' ({cert['domains'].replace(',', ', ')}) "
-                  f"for {user}")
-    _log(cert_id, f"$ {_redact(cmd)}")
-    ok, output = _run_certbot(cert_id, cmd)
+    with _dns_credentials(cert) as cred:
+        cmd = _certbot_cmd(cert, force=force, cred=cred)
+        _log(cert_id, f"{'Renewing' if force else 'Requesting'} '{cert['name']}' ({cert['domains'].replace(',', ', ')}) "
+                      f"for {user}")
+        _log(cert_id, f"$ {_redact(cmd)}")
+        ok, output = _run_certbot(cert_id, cmd)
     output = f"$ {_redact(cmd)}\n{output}"
 
     if not ok:

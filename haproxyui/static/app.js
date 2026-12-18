@@ -90,7 +90,7 @@ function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const page = parts[0] || "dashboard";
   $$("nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === (page === "server" ? "servers" : page)));
-  const pages = { dashboard: pageDashboard, servers: pageServers, server: pageServer, certificates: pageCerts, events: pageEvents, settings: pageSettings };
+  const pages = { dashboard: pageDashboard, servers: pageServers, server: pageServer, certificates: pageCerts, backups: pageBackups, events: pageEvents, settings: pageSettings };
   (pages[page] || pageDashboard)(parts.slice(1), token);
 }
 
@@ -957,9 +957,100 @@ function eventsTable(ev, showServer) {
       <td class="lvl-${esc(e.level)}">${esc(e.message)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
+// -------------------------------------------------------------- backups ----
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+async function pageBackups(_, token) {
+  view.innerHTML = `<div class="page-head"><div><h1>Backups</h1><div class="muted">Scheduled and on-demand copies of each server's HAProxy config folder and HAProxyUI's own data</div></div>
+    <button class="btn primary" id="bk-now">Back up now</button></div><div id="bk"></div>`;
+  // Show a timestamp in the container's time zone, which is what the schedule uses.
+  let off = 0;
+  const clock = (ts, withDate) => {
+    const iso = new Date((ts + off * 60) * 1000).toISOString();
+    return (withDate ? iso.slice(0, 10) + " " : "") + iso.slice(11, 16);
+  };
+  const render = (d) => {
+    const st = d.settings, on = st.backup_enabled === "1";
+    const m = /^([+-])(\d\d)(\d\d)$/.exec(d.utc_offset || "+0000");
+    off = m ? (m[1] === "-" ? -1 : 1) * (+m[2] * 60 + +m[3]) : 0;
+    const sched = { hours: `every ${st.backup_every_hours} hours`, daily: `daily at ${st.backup_time}`,
+      weekly: `every ${WEEKDAYS[+st.backup_weekday]} at ${st.backup_time}` }[st.backup_frequency];
+    const nextTxt = !on ? "off" : d.running ? "running now" : d.next <= d.now ? "due now" : `${clock(d.next, true)} ${esc(d.tz)} (in ${Math.round((d.next - d.now) / 3600 * 10) / 10} h)`;
+    const last = d.last;
+    $("#bk").innerHTML = `<div class="grid two">
+      <div class="card"><h2>Schedule</h2>
+        <form id="bk-form" class="form-grid">
+          <label class="check full"><input type="checkbox" name="backup_enabled" ${on ? "checked" : ""}>Make backups automatically</label>
+          <label>How often<select name="backup_frequency">
+            <option value="hours" ${st.backup_frequency === "hours" ? "selected" : ""}>Every few hours</option>
+            <option value="daily" ${st.backup_frequency === "daily" ? "selected" : ""}>Daily</option>
+            <option value="weekly" ${st.backup_frequency === "weekly" ? "selected" : ""}>Weekly</option></select></label>
+          <label data-f="hours">Hours between backups<input name="backup_every_hours" type="number" min="1" max="168" value="${esc(st.backup_every_hours)}"></label>
+          <label data-f="weekly">Day<select name="backup_weekday">${WEEKDAYS.map((w, i) => `<option value="${i}" ${+st.backup_weekday === i ? "selected" : ""}>${w}</option>`).join("")}</select></label>
+          <label data-f="daily weekly">Time (${esc(d.tz)})<input name="backup_time" type="time" value="${esc(st.backup_time)}"></label>
+          <label>Keep the newest<input name="backup_keep" type="number" min="1" max="1000" value="${esc(st.backup_keep)}"><span class="hint">Older backups are deleted after each run, manual ones included.</span></label>
+          <label class="full">Backup folder<input name="backup_dir" value="${esc(st.backup_dir)}" placeholder="${esc(d.default_dir)}">
+            <span class="hint">A path inside the HAProxyUI container. Blank keeps them in the haproxyui-data volume; to keep copies off this host, mount a NAS share into the container and put its path here.</span></label>
+          <label class="check full"><input type="checkbox" name="backup_include_app" ${st.backup_include_app === "1" ? "checked" : ""}>Include HAProxyUI's own data: servers, certificate settings, app settings and certbot's account</label>
+          <div class="full row"><button class="btn primary" type="submit">Save schedule</button>
+            <span class="hint">HAProxyUI's clock: ${clock(d.now)} ${esc(d.tz)}. Times are in this time zone (set <span class="mono">TZ</span> on the container to change it).</span></div>
+        </form></div>
+      <div class="card"><h2>Status</h2>
+        <div class="kv"><div class="muted">Schedule</div><div>${on ? esc(sched) : `<span class="muted">off: only “Back up now”</span>`}</div>
+          <div class="muted">Next backup</div><div>${nextTxt}</div>
+          <div class="muted">Last backup</div><div>${last ? `<span class="${last.ok ? "ok-mark" : "lvl-warning"}">${last.ok ? "✓" : "⚠"}</span> ${fmtTime(last.ts)} (${ago(last.ts)})${last.ok ? "" : `<div class="lvl-warning" style="font-size:12.5px">${esc(last.message)}</div>`}` : `<span class="muted">none yet</span>`}</div>
+          <div class="muted">Stored in</div><div class="mono">${esc(d.folder)}</div></div>
+        <p class="hint" style="margin-bottom:0">Each backup is one <span class="mono">.tar.gz</span>: every server's config folder (haproxy.cfg, certs/, crt-lists/, server-state; not the <span class="mono">.bak</span> copies made on each save)
+          ${st.backup_include_app === "1" ? "and HAProxyUI's data. Stored secrets such as the Cloudflare token stay encrypted inside it; the key is <span class=\"mono\">secret.key</span> in the data volume (or <span class=\"mono\">HAPROXYUI_SECRET_KEY</span>), so keep a copy of that somewhere safe too." : "."}
+          The archives hold private keys: they are readable only by HAProxyUI (mode 600).</p></div></div>
+      <div class="card table-wrap" style="margin-top:16px"><h2>Backups (${d.backups.length})</h2>
+        ${d.backups.length ? `<table><thead><tr><th>Made</th><th>How</th><th>Servers</th><th class="num">Size</th><th></th></tr></thead><tbody>
+          ${d.backups.map((b) => `<tr><td>${fmtTime(b.ts)}<div class="muted" style="font-size:12px">${ago(b.ts)}</div></td>
+            <td>${b.trigger === "manual" ? `manual${b.user ? ` · ${esc(b.user)}` : ""}` : "scheduled"}</td>
+            <td>${b.error ? `<span class="lvl-critical">${esc(b.error)}</span>` : (b.servers || []).map((x) => `<div><span class="${x.ok ? "ok-mark" : "lvl-critical"}">${x.ok ? "✓" : "✗"}</span> ${esc(x.name)}
+              <span class="muted">${x.ok ? `${x.files} files` : esc(x.error || "")}</span>
+              ${x.ok ? ` · <a href="#" data-open="${esc(b.name)}" data-srv="${esc(x.name)}" data-id="${x.id}" title="Load this haproxy.cfg into the Config editor; nothing is saved until you save it there">open haproxy.cfg</a>` : ""}</div>`).join("")}</td>
+            <td class="num">${fmtBytes(b.size)}</td>
+            <td class="num" style="white-space:nowrap"><a class="btn small" href="/api/backups/${encodeURIComponent(b.name)}/download" download>Download</a>
+              <button class="btn small ghost" data-del="${esc(b.name)}">Delete</button></td></tr>`).join("")}</tbody></table>`
+          : `<div class="empty">No backups yet. Use “Back up now”, or turn on the schedule.</div>`}</div>`;
+    const f = $("#bk-form");
+    const showFields = () => $$("[data-f]", f).forEach((l) => l.classList.toggle("hidden", !l.dataset.f.split(" ").includes(f.backup_frequency.value)));
+    f.backup_frequency.onchange = showFields; showFields();
+    f.onsubmit = (e) => { e.preventDefault(); busy(f.querySelector("[type=submit]"), async () => {
+      render(await api("/api/backups/settings", { method: "PUT", body: {
+        backup_enabled: f.backup_enabled.checked, backup_frequency: f.backup_frequency.value, backup_every_hours: f.backup_every_hours.value,
+        backup_weekday: f.backup_weekday.value, backup_time: f.backup_time.value, backup_keep: f.backup_keep.value,
+        backup_dir: f.backup_dir.value, backup_include_app: f.backup_include_app.checked } }));
+      toast("Backup schedule saved", "ok");
+    }); };
+    $$("[data-del]").forEach((b) => b.onclick = () => busy(b, async () => {
+      if (!confirm(`Delete ${b.dataset.del}? This can't be undone.`)) return;
+      await api(`/api/backups/${encodeURIComponent(b.dataset.del)}`, { method: "DELETE" });
+      toast("Backup deleted", "ok"); load();
+    }));
+    $$("[data-open]").forEach((a) => a.onclick = async (e) => {
+      e.preventDefault();
+      try {
+        const r = await api(`/api/backups/${encodeURIComponent(a.dataset.open)}/config?server=${encodeURIComponent(a.dataset.srv)}`);
+        tabConfig.state = { server: +a.dataset.id, mode: "edit", draft: r.content };
+        location.hash = `#/server/${a.dataset.id}/config`;
+        toast("Backup loaded into the Config editor. Review it, then save to restore it.");
+      } catch (err) { toast(err.message, "err"); }
+    });
+  };
+  const load = async () => { const d = await api("/api/backups"); if (token === routeToken) render(d); };
+  $("#bk-now").onclick = (e) => busy(e.target, async () => {
+    const r = await api("/api/backups/run", { method: "POST" });
+    toast(r.ok ? `Backup made: ${r.name}` : r.message, r.ok ? "ok" : "err");
+    await load();
+  });
+  await load();
+}
+
 async function pageEvents(_, token) {
   view.innerHTML = `<div class="page-head"><div><h1>Events</h1><div class="muted">Backend state changes, auto start actions, config changes</div></div>
-    <select id="src"><option value="">All sources</option>${["checker", "autostart", "acme", "action", "config", "system"].map((s) => `<option>${s}</option>`).join("")}</select></div>
+    <select id="src"><option value="">All sources</option>${["checker", "autostart", "acme", "backup", "action", "config", "system"].map((s) => `<option>${s}</option>`).join("")}</select></div>
     <div class="card" id="ev"></div>`;
   const load = async () => { const ev = await api(`/api/events?limit=500&source=${$("#src").value}`); if (token === routeToken) $("#ev").innerHTML = eventsTable(ev, true); };
   $("#src").onchange = load;

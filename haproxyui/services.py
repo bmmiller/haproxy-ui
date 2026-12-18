@@ -4,7 +4,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import alerts, certs, db, haproxy, remote
+from . import alerts, backups, certs, db, haproxy, remote
 
 log = logging.getLogger("haproxyui.services")
 
@@ -15,7 +15,7 @@ LATEST_LOCK = threading.Lock()
 # Service health, shown in the UI.
 STATE = {
     name: {"enabled": True, "last_run": None, "last_duration": None, "last_error": None, "runs": 0}
-    for name in ("metrics", "checker", "autostart", "acme")
+    for name in ("metrics", "checker", "autostart", "acme", "backup")
 }
 
 _stop = threading.Event()
@@ -224,6 +224,7 @@ LOOPS = {
     "checker": (checker_tick, "checker_interval"),
     "autostart": (autostart_tick, "autostart_interval"),
     "acme": (certs.renew_tick, "acme_interval"),
+    "backup": (backups.tick, "backup_check_interval"),
 }
 
 

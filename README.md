@@ -17,6 +17,8 @@ other machines over SSH (systemd).
 | **Network view** | Lists the VM's IP addresses and which HAProxy `bind` lines listen on each, and flags binds on IPs the VM doesn't have |
 | **State survives reloads** | Drain / maint / weight / address changes are saved to HAProxy's `server-state-file` before every reload, restart or stop |
 | **Alerts** | Slack, Telegram, any JSON webhook (ntfy, n8n, …), email |
+| **Backups** | Scheduled (every few hours, daily or weekly) and on-demand `.tar.gz` backups of each server's HAProxy config folder and HAProxyUI's own data, with retention. Download them, or open a backed-up `haproxy.cfg` in the Config editor to restore it |
+| **Encrypted secrets** | The Cloudflare token, EAB key, Telegram token, SMTP password and Prometheus token are encrypted in the database with a key kept outside it |
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
@@ -181,7 +183,7 @@ replace the mounts in `docker-compose.yml` with your own volumes or host folders
 | Mount in `docker-compose.yml` | Used by | Holds |
 |---|---|---|
 | `postgres-data` volume, at `/var/lib/postgresql/data` | `postgres` | the PostgreSQL database |
-| `haproxyui-data` volume, at `/data` | `haproxyui` | ACME account, certbot lineage, challenge files |
+| `haproxyui-data` volume, at `/data` | `haproxyui` | ACME account, certbot lineage, challenge files, `secret.key`, backups (`/data/backups`) |
 | `${HAPROXY_CONFIG_DIR:-./haproxy}`, at `/usr/local/etc/haproxy` | `haproxyui` **and** `haproxy` | `haproxy.cfg`, `certs/`, `server-state`, config backups |
 
 Both containers must mount the same HAProxy folder at the same path. HAProxyUI runs as root and writes config and
@@ -356,6 +358,47 @@ Mount SSH keys into the container, for example `- ./keys:/keys:ro`.
 For HTTP-01 certificates on a remote HAProxy, forward `/.well-known/acme-challenge/` from that HAProxy to HAProxyUI's
 address on port 8080. The certificate is copied over SSH.
 
+## Backups
+
+**Backups** in the sidebar. Turn on **Make backups automatically** and pick every N hours, daily or weekly at a time
+of day. Times use the HAProxyUI container's time zone, shown on the page (UTC unless you set `TZ` on the container).
+**Back up now** makes one at any time. The newest *N* are kept (14 by default) and older ones deleted after each run.
+
+Each backup is one `haproxyui-backup-<date>-<time>.tar.gz` holding:
+
+* `servers/<name>/`: each server's HAProxy config folder: `haproxy.cfg`, `certs/`, `crt-lists/`, `server-state`
+  (not the `.bak` copies made on each save)
+* `haproxyui/database.json`: servers, certificate settings and app settings, with secrets still encrypted
+  (if **Include HAProxyUI's own data** is on)
+* `haproxyui/letsencrypt/`: certbot's account and certificate lineage, so renewals keep working after a restore
+* `manifest.json`: when, by whom, and which servers succeeded
+
+The archives contain private keys, so they are written with mode 600. They go to `/data/backups` by default, which is
+on the same host. To keep copies elsewhere, mount a NAS share into the `haproxyui` container and set it as the
+**Backup folder**. A scheduled backup that fails for any server sends an alert.
+
+**Restoring** `haproxy.cfg`: click **open haproxy.cfg** next to a backup. It opens in the Config editor, and saving
+it goes through the usual diff review and `haproxy -c` check. For anything else, download the archive and copy
+the files back.
+
+## Stored secrets
+
+The Cloudflare API token, ACME EAB HMAC key, Telegram bot token, SMTP password and Prometheus bearer token are
+encrypted in PostgreSQL (Fernet: AES-128-CBC with HMAC-SHA256). The key is not in the database, so a database dump,
+the Postgres volume or a HAProxyUI backup alone reveals none of them. HAProxyUI takes the key from:
+
+1. `HAPROXYUI_SECRET_KEY`: a Fernet key, or any passphrase of 16+ characters
+2. `HAPROXYUI_SECRET_KEY_FILE`: a file holding it (Docker or Kubernetes secrets)
+3. otherwise `/data/secret.key`, generated on first start with mode 600
+
+**Keep a copy of the key** apart from your backups. Without it, restored secrets can't be decrypted and must be
+entered again. Several HAProxyUI instances sharing one database need the same key.
+
+Secrets saved by older versions in plain text are encrypted on first start. certbot's Cloudflare plugin only reads
+its token from a file, so HAProxyUI writes one just for the run: in memory (`/dev/shm`), mode 600, and deletes it
+when certbot finishes. The `cloudflare-<id>.ini` files older versions left in `/data/letsencrypt` are deleted at
+startup.
+
 ## Configuration
 
 | Env var | Default | |
@@ -370,6 +413,8 @@ address on port 8080. The certificate is copied over SSH.
 | `HAPROXYUI_DB_POOL` | `10` | max database connections |
 | `HAPROXYUI_DATA_DIR` | `/data` | ACME/certbot files |
 | `HAPROXYUI_SECRET` | generated | session signing key |
+| `HAPROXYUI_SECRET_KEY` / `HAPROXYUI_SECRET_KEY_FILE` | `/data/secret.key` | key that encrypts stored secrets (see [Stored secrets](#stored-secrets)) |
+| `TZ` | `UTC` | time zone for backup schedules |
 | `HAPROXYUI_DEFAULT_CERT_DIR` | `/usr/local/etc/haproxy/certs` | where the fallback cert is created |
 | `HAPROXYUI_AUTOSTART_GRACE` | `60` | seconds after start before the watchdog acts |
 | `HAPROXYUI_SEED_*` | | registers one server on first run (see compose file) |

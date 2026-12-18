@@ -163,6 +163,16 @@ DEFAULT_SETTINGS = {
     "acme_interval": "3600",          # how often to look for certificates due for renewal
     "acme_renew_days": "30",
     "acme_default_email": "",
+    "svc_backup": "1",
+    "backup_check_interval": "60",    # how often the scheduler looks for a due backup
+    "backup_enabled": "0",
+    "backup_frequency": "daily",      # hours | daily | weekly
+    "backup_every_hours": "24",
+    "backup_time": "03:00",           # container local time
+    "backup_weekday": "6",            # 0 = Monday
+    "backup_keep": "14",
+    "backup_dir": "",                 # blank = <data dir>/backups
+    "backup_include_app": "1",        # also HAProxyUI's database and certbot data
 }
 
 

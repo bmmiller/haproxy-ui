@@ -13,12 +13,12 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, alerts, certs, changes, db, haproxy, live, netinfo, remote, sections, services
+from . import __version__, alerts, backups, certs, changes, db, haproxy, live, netinfo, remote, secretstore, sections, services
 
 logging.basicConfig(level=os.environ.get("HAPROXYUI_LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -34,8 +34,8 @@ SERVER_FIELDS = ["name", "host", "ssh_port", "ssh_user", "ssh_key_path", "ssh_pa
                  "status_cmd", "start_cmd", "stop_cmd", "restart_cmd", "reload_cmd", "validate_cmd",
                  "metrics_enabled", "checker_enabled", "autostart_enabled", "wan_addresses"]
 SECRET_SERVER_FIELDS = ["ssh_password", "stats_password"]
-SECRET_SETTINGS = ["alert_telegram_token", "alert_smtp_password", "prometheus_token"]
-SECRET_CERT_FIELDS = ["dns_token", "eab_hmac_key"]
+SECRET_SETTINGS = secretstore.SETTINGS        # stored encrypted, never sent to the browser
+SECRET_CERT_FIELDS = secretstore.CERT_FIELDS
 
 
 # ------------------------------------------------------------------ auth ----
@@ -132,6 +132,8 @@ async def lifespan(app):
     if old:   # settings from before the rename to HAProxyUI are ignored
         log.warning("ignoring %s: rename them to HAPROXYUI_… (see README → Upgrading from VibeProxyUI)", ", ".join(old))
     db.init()
+    secretstore.encrypt_existing()          # secrets saved by older versions in plain text
+    certs.remove_plain_credentials()        # and the Cloudflare .ini files they left on disk
     serializer = URLSafeTimedSerializer(_secret_key(), salt="session")
     _ensure_admin()
     _seed_server()
@@ -883,7 +885,7 @@ def _clean_cert_body(body, existing=None):
             v = str(body[f] or "").strip()
             if f in SECRET_CERT_FIELDS and existing is not None and not v:
                 continue
-            data[f] = v
+            data[f] = secretstore.encrypt(v) if f in SECRET_CERT_FIELDS else v
     if "server_id" in body:
         _get_server(int(body["server_id"]))
         data["server_id"] = int(body["server_id"])
@@ -1012,8 +1014,65 @@ async def put_settings(request: Request, user=Depends(require_user)):
                 continue
             if k in SECRET_SETTINGS and v in ("", None) and not body.get(f"clear_{k}"):
                 continue
-            db.upsert_setting(c, k, v)
+            db.upsert_setting(c, k, secretstore.encrypt(v) if k in SECRET_SETTINGS else v)
     return get_settings(user)
+
+
+# --------------------------------------------------------------- backups ----
+
+@app.get("/api/backups")
+def list_backups_api(user=Depends(require_user)):
+    return {"settings": {k: db.setting(k) for k in backups.SETTINGS}, "backups": backups.listing(),
+            "default_dir": os.path.join(os.path.abspath(db.DATA_DIR), "backups"), **backups.status()}
+
+
+@app.put("/api/backups/settings")
+async def save_backup_settings(request: Request, user=Depends(require_user)):
+    try:
+        backups.save_settings(await request.json())
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    return list_backups_api(user)
+
+
+@app.post("/api/backups/run")
+async def run_backup(user=Depends(require_user)):
+    try:
+        return await run_in_threadpool(backups.run, "manual", user)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except OSError as e:
+        raise HTTPException(500, f"Could not write the backup to {backups.folder()}: {e}")
+
+
+def _backup_path(name):
+    try:
+        return backups.path_of(name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError:
+        raise HTTPException(404, "No such backup")
+
+
+@app.get("/api/backups/{name}/download")
+def download_backup(name: str, user=Depends(require_user)):
+    return FileResponse(_backup_path(name), media_type="application/gzip", filename=name)
+
+
+@app.delete("/api/backups/{name}")
+def delete_backup(name: str, user=Depends(require_user)):
+    os.remove(_backup_path(name))
+    db.log_event(None, "backup", "info", f"{user} deleted backup {name}")
+    return {"ok": True}
+
+
+@app.get("/api/backups/{name}/config")
+def backup_config(name: str, server: str, user=Depends(require_user)):
+    _backup_path(name)
+    try:
+        return {"content": backups.server_config(name, server)}
+    except (FileNotFoundError, KeyError) as e:
+        raise HTTPException(404, str(e))
 
 
 @app.post("/api/alerts/test")
@@ -1035,7 +1094,7 @@ def _label(v):
 
 @app.get("/metrics", response_class=PlainTextResponse)
 def prometheus(request: Request):
-    token = db.setting("prometheus_token")
+    token = secretstore.setting("prometheus_token")
     if token:
         auth = request.headers.get("authorization", "")
         if not hmac.compare_digest(auth, f"Bearer {token}"):

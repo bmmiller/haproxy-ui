@@ -3,7 +3,8 @@ FROM python:3.12-slim
 # Docker CLI: lets HAProxyUI start/stop/reload the haproxy container and run `haproxy -c` inside it.
 COPY --from=docker:cli /usr/local/bin/docker /usr/local/bin/docker
 # socat + ssh client: only needed for remote (SSH) HAProxy hosts that use a unix runtime socket.
-RUN apt-get update && apt-get install -y --no-install-recommends socat openssh-client \
+# tzdata: lets TZ set the time zone backup schedules use.
+RUN apt-get update && apt-get install -y --no-install-recommends socat openssh-client tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -14,7 +15,7 @@ COPY haproxyui ./haproxyui
 COPY haproxy/haproxy.cfg ./defaults/haproxy.cfg
 
 # Database: PostgreSQL via DATABASE_URL or PGHOST/PGUSER/PGPASSWORD/PGDATABASE (see docker-compose.yml).
-# /data holds files only: the ACME account, certbot lineage and challenge files.
+# /data holds files only: the ACME account, certbot lineage, challenge files, secret.key and backups.
 ENV HAPROXYUI_DATA_DIR=/data \
     HAPROXYUI_DEFAULT_CERT_DIR=/usr/local/etc/haproxy/certs \
     HAPROXYUI_DEFAULT_CONFIG=/app/defaults/haproxy.cfg \

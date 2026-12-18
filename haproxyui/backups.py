@@ -1,0 +1,302 @@
+"""Scheduled and manual backups.
+
+One backup is one .tar.gz file in the backup folder (default <data>/backups) holding:
+
+  manifest.json                    when, why, HAProxyUI version, and per server what was saved or what failed
+  servers/<name>/...               each server's HAProxy config folder: haproxy.cfg, certs/, crt-lists/,
+                                   server-state, ... (not the *.bak copies made on each save)
+  haproxyui/database.json          servers, certificates and settings; secrets stay encrypted (see secretstore)
+  haproxyui/letsencrypt/...        certbot's account and certificate lineage, so renewals keep working after a restore
+
+Scheduling: every N hours, daily at HH:MM or weekly on a weekday at HH:MM, in the container's local time.
+The oldest backups beyond "keep" are deleted after each run.
+"""
+import base64
+import datetime as dt
+import io
+import json
+import logging
+import os
+import re
+import shlex
+import tarfile
+import threading
+import time
+
+from . import __version__, alerts, certs, db, remote
+
+log = logging.getLogger("haproxyui.backups")
+
+NAME_RE = re.compile(r"^haproxyui-backup-\d{8}-\d{6}(-manual)?\.tar\.gz$")
+DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+SETTINGS = ("backup_enabled", "backup_frequency", "backup_every_hours", "backup_time", "backup_weekday",
+            "backup_keep", "backup_dir", "backup_include_app")
+_lock = threading.Lock()
+
+
+def folder():
+    return (db.setting("backup_dir") or "").strip() or os.path.join(os.path.abspath(db.DATA_DIR), "backups")
+
+
+def _cfg():
+    return {k: db.setting(k) for k in SETTINGS}
+
+
+def clean_settings(body):
+    """Validate a settings update; raises ValueError with a message for the user."""
+    out = {}
+    if "backup_enabled" in body:
+        out["backup_enabled"] = "1" if body["backup_enabled"] in (True, "1", 1, "on") else "0"
+    if "backup_include_app" in body:
+        out["backup_include_app"] = "1" if body["backup_include_app"] in (True, "1", 1, "on") else "0"
+    if "backup_frequency" in body:
+        if body["backup_frequency"] not in ("hours", "daily", "weekly"):
+            raise ValueError("Frequency must be every N hours, daily or weekly")
+        out["backup_frequency"] = body["backup_frequency"]
+    if "backup_every_hours" in body:
+        h = int(body["backup_every_hours"] or 0)
+        if not 1 <= h <= 168:
+            raise ValueError("Hours between backups must be 1–168")
+        out["backup_every_hours"] = str(h)
+    if "backup_time" in body:
+        if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", str(body["backup_time"]).strip()):
+            raise ValueError("Time must look like 03:00")
+        hh, mm = str(body["backup_time"]).strip().split(":")
+        out["backup_time"] = f"{int(hh):02d}:{mm}"
+    if "backup_weekday" in body:
+        d = int(body["backup_weekday"])
+        if not 0 <= d <= 6:
+            raise ValueError("Pick a day of the week")
+        out["backup_weekday"] = str(d)
+    if "backup_keep" in body:
+        k = int(body["backup_keep"] or 0)
+        if not 1 <= k <= 1000:
+            raise ValueError("Keep must be 1–1000 backups")
+        out["backup_keep"] = str(k)
+    if "backup_dir" in body:
+        d = str(body["backup_dir"] or "").strip()
+        if d and not d.startswith("/") and not re.match(r"^[A-Za-z]:[\\/]", d):
+            raise ValueError("The backup folder must be an absolute path, e.g. /data/backups or /mnt/nas/haproxy")
+        out["backup_dir"] = d
+    return out
+
+
+def save_settings(body):
+    vals = clean_settings(body)
+    before = _cfg()
+    sched = ("backup_enabled", "backup_frequency", "backup_every_hours", "backup_time", "backup_weekday")
+    with db.tx() as c:
+        for k, v in vals.items():
+            db.upsert_setting(c, k, v)
+        # A new or changed schedule counts from now: it shouldn't fire at once for a slot that already passed.
+        if any(k in vals and vals[k] != before[k] for k in sched):
+            db.upsert_setting(c, "_backup_since", time.time())
+    return vals
+
+
+# -------------------------------------------------------------- schedule ----
+
+def _last_slot(now, c):
+    """The most recent scheduled time at or before now (daily / weekly), as a datetime in local time."""
+    hh, mm = (int(x) for x in (c["backup_time"] or "03:00").split(":"))
+    slot = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if c["backup_frequency"] == "weekly":
+        slot -= dt.timedelta(days=(slot.weekday() - int(c["backup_weekday"] or 0)) % 7)
+        if slot > now:
+            slot -= dt.timedelta(days=7)
+    elif slot > now:
+        slot -= dt.timedelta(days=1)
+    return slot
+
+
+def _since():
+    """Time of the last scheduled backup, or when the schedule was turned on / changed."""
+    return max(db.setting("_backup_last_scheduled", float) or 0, db.setting("_backup_since", float) or 0)
+
+
+def next_run(now_ts=None):
+    c = _cfg()
+    if c["backup_enabled"] != "1":
+        return None
+    now_ts = now_ts or time.time()
+    since = _since() or now_ts
+    if c["backup_frequency"] == "hours":
+        return since + int(c["backup_every_hours"] or 24) * 3600     # in the past = due now
+    now = dt.datetime.fromtimestamp(now_ts)
+    slot = _last_slot(now, c)
+    if slot.timestamp() > since:
+        return slot.timestamp()                                       # due now
+    step = dt.timedelta(days=7 if c["backup_frequency"] == "weekly" else 1)
+    return (slot + step).timestamp()
+
+
+def tick():
+    """Called every minute by the background runner: make a scheduled backup when one is due."""
+    nr = next_run()
+    if nr is None or nr > time.time():
+        return
+    with db.tx() as c:
+        db.upsert_setting(c, "_backup_last_scheduled", time.time())
+    run("scheduled")
+
+
+# ----------------------------------------------------------------- run ----
+
+def _add_bytes(tar, name, data, mtime=None):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mtime = mtime or time.time()
+    info.mode = 0o600
+    tar.addfile(info, io.BytesIO(data))
+
+
+def _server_folder(server):
+    """The server's HAProxy config folder as a tar.gz (bytes), read on the server itself."""
+    d = os.path.dirname(server["config_path"].rstrip("/")) or "/"
+    cmd = (f"tar -czf - -C {shlex.quote(d)} --exclude='*.bak' --exclude='*.haproxyui.tmp' . | base64")
+    r = remote.run(server, cmd, timeout=120)
+    if not r.ok or not r.out.strip():
+        raise RuntimeError((r.err or r.out or "tar failed").strip()[-300:])
+    return d, base64.b64decode(r.out)
+
+
+def _safe(name):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("._") or "server"
+
+
+def run(trigger="manual", user=None):
+    """Make one backup now. Returns {name, ok, servers:[...], error}. Only one runs at a time."""
+    if not _lock.acquire(timeout=1):
+        raise RuntimeError("A backup is already running. Wait for it to finish.")
+    try:
+        return _run(trigger, user)
+    finally:
+        _lock.release()
+
+
+def _run(trigger, user):
+    c = _cfg()
+    out_dir = folder()
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    name = f"haproxyui-backup-{stamp}{'-manual' if trigger == 'manual' else ''}.tar.gz"
+    path = os.path.join(out_dir, name)
+    manifest = {"created": time.time(), "trigger": trigger, "user": user, "version": __version__,
+                "servers": [], "haproxyui": c["backup_include_app"] == "1"}
+    parts = []                                  # (arcname prefix, tar.gz bytes) per server
+    for s in db.query("SELECT * FROM servers ORDER BY id"):
+        entry = {"id": s["id"], "name": s["name"], "folder": None, "ok": False, "error": "", "files": 0}
+        try:
+            entry["folder"], data = _server_folder(s)
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
+                entry["files"] = sum(1 for m in t.getmembers() if m.isfile())
+            parts.append((f"servers/{_safe(s['name'])}", data))
+            entry["ok"] = True
+        except Exception as e:
+            entry["error"] = str(e)
+            log.warning("backup of %s failed: %s", s["name"], e)
+        manifest["servers"].append(entry)
+
+    tmp = path + ".part"
+    with tarfile.open(tmp, "w:gz") as out:
+        _add_bytes(out, "manifest.json", json.dumps(manifest, indent=2).encode())   # first, so listing is cheap
+        for prefix, data in parts:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as src:
+                for m in src.getmembers():
+                    rel = m.name[2:] if m.name.startswith("./") else m.name
+                    if not rel or rel == ".":
+                        continue
+                    m.name = f"{prefix}/{rel}"
+                    out.addfile(m, src.extractfile(m) if m.isfile() else None)
+        if c["backup_include_app"] == "1":
+            # Secrets in here stay encrypted (secretstore); the key is not included: keep secret.key safe too.
+            # Internal keys (session signing key, backup bookkeeping) are left out.
+            dump = {"note": "Secret fields are encrypted with HAProxyUI's secret.key / HAPROXYUI_SECRET_KEY, "
+                            "which is not in this backup.",
+                    "servers": db.query("SELECT * FROM servers ORDER BY id"),
+                    "certificates": [{k: v for k, v in r.items() if k != "last_log"}
+                                     for r in db.query("SELECT * FROM certificates ORDER BY id")],
+                    "settings": {k: v for k, v in db.get_settings().items() if not k.startswith("_")}}
+            _add_bytes(out, "haproxyui/database.json", json.dumps(dump, indent=2, default=str).encode())
+            if os.path.isdir(certs.LE_DIR):
+                skip = lambda ti: None if re.search(r"(^|/)(cloudflare-[^/]*\.ini|work|logs)(/|$)", ti.name) else ti
+                out.add(certs.LE_DIR, arcname="haproxyui/letsencrypt", filter=skip)
+    os.chmod(tmp, 0o600)                         # holds private keys and secrets
+    os.replace(tmp, path)
+
+    failed = [e for e in manifest["servers"] if not e["ok"]]
+    ok = not failed
+    msg = (f"Backup {name}: {len(manifest['servers']) - len(failed)} of {len(manifest['servers'])} servers"
+           + (f"; failed: {', '.join(e['name'] + ' (' + e['error'][:80] + ')' for e in failed)}" if failed else ""))
+    db.log_event(None, "backup", "info" if ok else "warning", msg + (f" (by {user})" if user else f" ({trigger})"))
+    if not ok and trigger == "scheduled":
+        alerts.send("warning", "Backup incomplete", msg)
+    with db.tx() as cx:
+        db.upsert_setting(cx, "_backup_last", json.dumps({"ts": time.time(), "name": name, "ok": ok, "message": msg}))
+    prune(int(c["backup_keep"] or 14))
+    return {"name": name, "ok": ok, "message": msg, "servers": manifest["servers"]}
+
+
+def prune(keep):
+    files = sorted(f for f in os.listdir(folder()) if NAME_RE.match(f))
+    for f in files[:-keep] if keep > 0 else []:
+        try:
+            os.remove(os.path.join(folder(), f))
+        except OSError as e:
+            log.warning("could not delete old backup %s: %s", f, e)
+
+
+# ---------------------------------------------------------------- read ----
+
+def path_of(name):
+    if not NAME_RE.match(name or ""):
+        raise ValueError("Not a backup name")
+    p = os.path.join(folder(), name)
+    if not os.path.isfile(p):
+        raise FileNotFoundError(name)
+    return p
+
+
+def manifest(name):
+    with tarfile.open(path_of(name), "r:gz") as t:
+        m = t.next()                             # manifest.json is the first member
+        if m is None or m.name != "manifest.json":
+            m = t.getmember("manifest.json")
+        return json.loads(t.extractfile(m).read())
+
+
+def listing():
+    d = folder()
+    out = []
+    if os.path.isdir(d):
+        for f in sorted((f for f in os.listdir(d) if NAME_RE.match(f)), reverse=True):
+            p = os.path.join(d, f)
+            item = {"name": f, "size": os.path.getsize(p), "ts": os.path.getmtime(p)}
+            try:
+                m = manifest(f)
+                item.update(ts=m.get("created", item["ts"]), trigger=m.get("trigger"), user=m.get("user"),
+                            version=m.get("version"), haproxyui=m.get("haproxyui"),
+                            servers=[{k: e.get(k) for k in ("id", "name", "ok", "error", "files")} for e in m.get("servers", [])])
+            except Exception as e:
+                item["error"] = f"unreadable: {e}"
+            out.append(item)
+    return out
+
+
+def server_config(name, server_name):
+    """haproxy.cfg of one server from a backup, to load into the Config editor."""
+    m = manifest(name)
+    entry = next((e for e in m["servers"] if e["name"] == server_name and e["ok"]), None)
+    if not entry:
+        raise FileNotFoundError(f"{server_name} isn't in {name}")
+    server = db.one("SELECT config_path FROM servers WHERE id=?", (entry["id"],))
+    cfg_name = os.path.basename(server["config_path"]) if server else "haproxy.cfg"
+    with tarfile.open(path_of(name), "r:gz") as t:
+        return t.extractfile(f"servers/{_safe(server_name)}/{cfg_name}").read().decode()
+
+
+def status():
+    last = db.setting("_backup_last")
+    return {"last": json.loads(last) if last else None, "next": next_run(), "folder": folder(),
+            "now": time.time(), "tz": time.strftime("%Z") or "local", "utc_offset": time.strftime("%z"),
+            "running": _lock.locked()}

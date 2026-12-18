@@ -6,7 +6,7 @@ from email.message import EmailMessage
 
 import httpx
 
-from . import db
+from . import db, secretstore
 
 log = logging.getLogger("haproxyui.alerts")
 
@@ -15,7 +15,7 @@ ICONS = {"info": "ℹ️", "warning": "⚠️", "critical": "🔴", "recovered":
 
 def send(level, title, message, server_name=None):
     """Send an alert to every configured channel. Returns list of (channel, ok, detail)."""
-    s = db.get_settings()
+    s = secretstore.plain_settings(db.get_settings())
     text = f"{ICONS.get(level, '')} [HAProxyUI] {title}\n{message}"
     results = []
 
