@@ -350,20 +350,14 @@ function statusIcon(r) {
   return `<span class="si ${cls}" title="${esc(tip)}">${glyph}</span>`;
 }
 
-function statsDetails(r) {
-  const bits = [r.addr && r.addr, r.weight != null && !["FRONTEND", "BACKEND"].includes(r.svname) && `weight ${r.weight}`,
-    r.check_status && `check ${r.check_status}`, `total ${fmtNum(r.stot)}`, r.req_rate != null && `${r.req_rate} req/s`,
-    `in ${fmtBytes(r.bin)}`, `out ${fmtBytes(r.bout)}`, r.hrsp_5xx && `5xx ${fmtNum(r.hrsp_5xx)}`,
-    (r.econ || r.eresp) && `errors ${fmtNum((r.econ || 0) + (r.eresp || 0))}`, r.changed_at && `changed ${ago(r.changed_at)}`];
-  return bits.filter(Boolean).map(esc).join(" · ");
-}
-
 async function tabStats(s, token) {
   $("#tab").innerHTML = `<div class="stats-head">
-      <div id="sum" class="row" style="gap:14px"></div>
-      <div class="row" style="gap:14px;margin-left:auto">
-        <label class="check"><input type="checkbox" id="st-clients" ${statsPrefs.clients ? "checked" : ""}>Clients</label>
-        <label class="check"><input type="checkbox" id="st-details" ${statsPrefs.details ? "checked" : ""}>Details</label>
+      <div id="sum" class="stat-strip"></div>
+      <div class="row stats-tools">
+        <input type="search" id="st-q" placeholder="Filter by name or address" value="${esc(statsPrefs.q || "")}">
+        <label class="check"><input type="checkbox" id="st-problems" ${statsPrefs.problems ? "checked" : ""}>Problems only</label>
+        <label class="check" title="Show each server's open client connections (runtime API)"><input type="checkbox" id="st-clients" ${statsPrefs.clients ? "checked" : ""}>Clients</label>
+        <label class="check" title="Show weight, health check and error columns"><input type="checkbox" id="st-details" ${statsPrefs.details ? "checked" : ""}>Details</label>
         <span class="muted" id="upd"></span></div></div>
     <div id="tbl"></div>`;
   let d = null, wan = {};
@@ -375,50 +369,85 @@ async function tabStats(s, token) {
     if (d.error) { $("#tbl").innerHTML = `<div class="card error mono">${esc(d.error)}</div>`; return; }
     const m = d.summary || {};
     const down = m.servers_down || 0, maint = m.servers_maint || 0;
-    $("#sum").innerHTML = `<span><b>${m.servers_up ?? 0}/${m.servers_total ?? 0}</b> <span class="muted">servers up</span></span>`
-      + (down ? `<span class="lvl-critical"><b>${down}</b> down</span>` : "")
-      + (maint ? `<span class="lvl-warning"><b>${maint}</b> in maintenance / drain</span>` : "")
-      + `<span><b>${fmtNum(m.sessions ?? 0)}</b> <span class="muted">sessions</span></span>`
-      + `<span><b>${m.req_rate ?? 0}</b> <span class="muted">req/s</span></span>`;
+    const tile = (v, label, cls = "") => `<div class="stat-tile ${cls}"><b>${v}</b><span>${label}</span></div>`;
+    $("#sum").innerHTML = tile(`${m.servers_up ?? 0}<small>/${m.servers_total ?? 0}</small>`, "servers up", down ? "" : "good")
+      + tile(down, "down", down ? "bad" : "dim") + tile(maint, "maintenance / drain", maint ? "warnt" : "dim")
+      + tile(fmtNum(m.sessions ?? 0), "sessions") + tile(m.req_rate ?? 0, "req/s");
 
     const rt = d.runtime_enabled, details = statsPrefs.details;
+    const q = (statsPrefs.q || "").trim().toLowerCase();
+    const has = (...xs) => !q || xs.some((x) => (x || "").toLowerCase().includes(q));
+    const isProblem = (r) => { const st = (r.status || "").toUpperCase(); return !(st.startsWith("UP") && !st.includes("/") || st === "OPEN" || st === "NO CHECK"); };
     const fronts = d.rows.filter((r) => r.svname === "FRONTEND");
     const backends = d.rows.filter((r) => r.svname === "BACKEND");
     const servers = (px) => d.rows.filter((r) => r.proxy === px && !["FRONTEND", "BACKEND"].includes(r.svname));
     const clients = {};
     if (statsPrefs.clients) (d.sessions || []).forEach((c) => (clients[`${c.be}/${c.srv}`] ||= []).push(c));
-    const detailRow = (r, cls = "") => details ? `<tr class="st-detail ${cls}"><td colspan="4">${statsDetails(r)}</td></tr>` : "";
     const open = $$("#tbl details[open]").map((x) => x.dataset.key);   // keep an open action menu open across refreshes
+    const stCell = (r) => { const w = (r.status || "").toUpperCase() === "NO CHECK" ? "no check" : statusWord(r.status);
+      return `<span class="st-cell">${statusIcon(r)}<span class="st-word">${esc(w)}</span></span>`; };
+    const errs = (r) => { const e = (r.econ || 0) + (r.eresp || 0) + (r.ereq || 0); return e || r.hrsp_5xx
+      ? `<span class="lvl-warning">${e ? fmtNum(e) : ""}${e && r.hrsp_5xx ? " · " : ""}${r.hrsp_5xx ? `5xx ${fmtNum(r.hrsp_5xx)}` : ""}</span>` : `<span class="muted">–</span>`; };
+    const traffic = (r) => `${fmtBytes(r.bin)} <span class="muted">/</span> ${fmtBytes(r.bout)}`;
 
-    let html = `<div class="stats-cols">`;
-    if (fronts.length) {
-      html += `<div class="sblock"><table class="stbl"><thead><tr><th>Frontends</th><th class="num">Sessions</th><th class="c">Status</th><th></th></tr></thead><tbody>`
-        + fronts.map((r) => `<tr class="st-px${wan[r.proxy] ? " wan" : ""}"><td>${esc(r.proxy)}${wan[r.proxy] ? wanTag(wan[r.proxy]) : ""}</td><td class="num">${sessCell(r.scur, r.slim)}</td><td class="c">${statusIcon(r)}</td><td></td></tr>${detailRow(r, wan[r.proxy] ? "wan" : "")}`).join("")
+    // Frontends: one compact table
+    const fShown = fronts.filter((r) => has(r.proxy) && (!statsPrefs.problems || isProblem(r)));
+    let html = "";
+    if (fShown.length) {
+      html += `<div class="card table-wrap stats-card"><h3>Frontends <span class="muted">${fShown.length}${fShown.length !== fronts.length ? ` of ${fronts.length}` : ""}</span></h3>
+        <table class="ltbl"><thead><tr><th>Frontend</th><th>Status</th><th class="num">Sessions</th><th class="num">req/s</th><th class="num">Total</th><th class="num">In / out</th>${details ? `<th class="num">Errors</th>` : ""}</tr></thead><tbody>`
+        + fShown.map((r) => `<tr class="${wan[r.proxy] ? "wan" : ""}"><td class="name">${esc(r.proxy)}${wan[r.proxy] ? wanTag(wan[r.proxy]) : ""}</td>
+          <td>${stCell(r)}</td><td class="num">${sessCell(r.scur, r.slim)}</td><td class="num">${r.req_rate ?? 0}</td>
+          <td class="num">${fmtNum(r.stot)}</td><td class="num">${traffic(r)}</td>${details ? `<td class="num">${errs(r)}</td>` : ""}</tr>`).join("")
         + `</tbody></table></div>`;
     }
+
+    // Backends: one table, one row per server; the backend's name and totals span its servers
+    const cols = 10 + (details ? 3 : 0);
+    let body = "", shownB = 0, shownS = 0;
     for (const b of backends) {
-      const srvs = servers(b.proxy);
-      html += `<div class="sblock"><table class="stbl"><thead><tr><th>Backend / servers</th><th class="num">Sessions</th><th class="c">Status</th><th></th></tr></thead><tbody>
-        <tr class="st-px"><td>${esc(b.proxy)}</td><td class="num">${sessCell(b.scur, b.slim)}</td><td class="c">${statusIcon(b)}</td>
-          <td class="num">${rt ? `<button class="icon-btn" data-addsrv="${esc(b.proxy)}" title="Add a server to ${esc(b.proxy)}">+</button>` : ""}</td></tr>${detailRow(b)}`;
-      for (const r of srvs) {
+      const all = servers(b.proxy);
+      let srvs = has(b.proxy) ? all : all.filter((r) => has(r.svname, r.addr));
+      if (statsPrefs.problems) srvs = srvs.filter(isProblem);
+      if (!srvs.length && !(has(b.proxy) && (!statsPrefs.problems || isProblem(b)))) continue;
+      shownB++; shownS += srvs.length;
+      const lines = srvs.map((r) => { const cl = clients[`${r.proxy}/${r.svname}`] || []; return cl.length ? Math.min(cl.length, 10) + (cl.length > 10 ? 1 : 0) : 0; });
+      const span = Math.max(1, srvs.length + lines.reduce((x, y) => x + y, 0));
+      const bad = all.filter(isProblem).length;
+      const bCell = `<td class="be" rowspan="${span}"><div class="be-head"><span class="name">${esc(b.proxy)}</span>
+          ${rt ? `<button class="icon-btn" data-addsrv="${esc(b.proxy)}" title="Add a server to ${esc(b.proxy)}">+</button>` : ""}</div>
+        <div class="be-sub">${statusIcon(b)} ${sessCell(b.scur, b.slim)} sessions${all.length > 1 ? ` · ${all.length - bad}/${all.length} up` : ""}
+          ${details ? `<div>total ${fmtNum(b.stot)} · ${traffic(b)}${b.changed_at ? ` · changed ${ago(b.changed_at)}` : ""}</div>` : ""}</div></td>`;
+      const anyDown = [b, ...all].some((r) => /^DOWN|^STOP/i.test(r.status || ""));
+      body += `<tbody class="be-group${anyDown ? " has-down" : isProblem(b) || bad ? " has-warn" : ""}">`;
+      if (!srvs.length) body += `<tr>${bCell}<td colspan="${cols - 1}" class="muted">${all.length ? "No matching servers" : "No servers"}</td></tr>`;
+      srvs.forEach((r, i) => {
         const st = (r.status || "").toUpperCase(), inMaint = st.includes("MAINT"), key = `${r.proxy}/${r.svname}`;
         const cl = clients[key] || [];
-        html += `<tr class="st-srv"><td title="${esc(r.addr || "")}">${esc(r.svname)}</td>
-          <td class="num">${st === "NO CHECK" ? `<span class="nocheck-txt">no check</span>` : fmtNum(r.scur ?? 0)}</td>
-          <td class="c">${statusIcon(r)}</td>
+        const rowCls = st.startsWith("DOWN") ? "row-down" : inMaint || st.startsWith("DRAIN") || st.startsWith("NOLB") ? "row-maint" : "";
+        body += `<tr class="${rowCls}">${i === 0 ? bCell : ""}
+          <td class="name">${esc(r.svname)}</td><td class="mono addr">${esc(r.addr || "")}</td><td>${stCell(r)}</td>
+          <td class="num">${sessCell(r.scur, r.slim)}</td><td class="num">${r.req_rate ?? (r.rate ?? 0)}</td><td class="num">${fmtNum(r.stot)}</td>
+          <td class="num">${traffic(r)}</td><td class="num muted">${r.changed_at ? ago(r.changed_at) : "–"}</td>
+          ${details ? `<td class="num">${r.weight ?? "–"}</td><td>${esc(r.check_status || "–")}</td><td class="num">${errs(r)}</td>` : ""}
           <td class="num st-act">${rt ? `<button class="icon-btn ${inMaint ? "go" : "stop"}" data-rt="${inMaint ? "ready" : "maint"}" data-px="${esc(r.proxy)}" data-sv="${esc(r.svname)}"
               title="${inMaint ? "Take out of maintenance (ready)" : "Put in maintenance"}">${inMaint ? "▶" : "■"}</button><details class="act-menu" data-key="${esc(key)}" ${open.includes(key) ? "open" : ""}>
               <summary class="icon-btn" title="More actions">⋯</summary><div class="menu">
                 ${["ready", "drain", "maint"].map((x) => `<button data-rt="${x}" data-px="${esc(r.proxy)}" data-sv="${esc(r.svname)}">${{ ready: "Ready", drain: "Drain (no new sessions)", maint: "Maintenance" }[x]}</button>`).join("")}
-                <button data-editsrv="${esc(key)}">Edit weight / address…</button></div></details>` : ""}</td></tr>${detailRow(r, "srv")}`;
-        html += cl.slice(0, 10).map((c) => `<tr class="st-client"><td>${esc(c.src)}</td><td colspan="3" class="num" style="white-space:nowrap">${esc(c.age)} <span class="muted">/ ${esc(c.id)}</span></td></tr>`).join("");
-        if (cl.length > 10) html += `<tr class="st-client"><td colspan="4" class="muted">+ ${cl.length - 10} more connections</td></tr>`;
-      }
-      if (!srvs.length) html += `<tr class="st-srv"><td colspan="4" class="muted">No servers</td></tr>`;
-      html += `</tbody></table></div>`;
+                <button data-editsrv="${esc(key)}">Edit weight / address…</button></div></details>` : ""}</td></tr>`;
+        body += cl.slice(0, 10).map((c) => `<tr class="client"><td colspan="${cols - 1}"><span class="mono">${esc(c.src)}</span> <span class="muted">· ${esc(c.age)} · ${esc(c.id)}</span></td></tr>`).join("");
+        if (cl.length > 10) body += `<tr class="client"><td colspan="${cols - 1}" class="muted">+ ${cl.length - 10} more connections</td></tr>`;
+      });
+      body += `</tbody>`;
     }
-    $("#tbl").innerHTML = html + `</div>` + (statsPrefs.clients && !rt ? `<p class="hint">Client connections need the runtime API (a <span class="mono">socket:</span> stats source).</p>` : "");
+    if (backends.length) {
+      html += `<div class="card table-wrap stats-card"><h3>Backends <span class="muted">${shownB}${shownB !== backends.length ? ` of ${backends.length}` : ""} · ${shownS} servers</span></h3>
+        ${shownB ? `<table class="ltbl btbl"><thead><tr><th>Backend</th><th>Server</th><th>Address</th><th>Status</th><th class="num">Sessions</th><th class="num">req/s</th>
+          <th class="num">Total</th><th class="num">In / out</th><th class="num">Changed</th>${details ? `<th class="num">Weight</th><th>Check</th><th class="num">Errors</th>` : ""}<th></th></tr></thead>${body}</table>`
+          : `<div class="empty">${statsPrefs.problems ? "No problems: every server is up." : "Nothing matches the filter."}</div>`}</div>`;
+    }
+    if (!fShown.length && !backends.length) html = `<div class="empty">No frontends or backends.</div>`;
+    $("#tbl").innerHTML = html + (statsPrefs.clients && !rt ? `<p class="hint">Client connections need the runtime API (a <span class="mono">socket:</span> stats source).</p>` : "");
 
     $$("#tbl [data-rt]").forEach((btn) => btn.onclick = () => busy(btn, async () => {
       const r = await api(`/api/servers/${s.id}/runtime`, { method: "POST", body: { proxy: btn.dataset.px, svname: btn.dataset.sv, state: btn.dataset.rt } });
@@ -428,6 +457,14 @@ haproxy.cfg not changed` + (r.state ? `; ${r.state}` : "") : (r.stdout || r.stde
       $$("#tbl details[open]").forEach((x) => x.open = false);
       load(true);
     }));
+    // The table scrolls sideways, which would clip the menu: place an open menu against the viewport instead.
+    $$("#tbl details.act-menu").forEach((dt) => dt.ontoggle = () => {
+      if (!dt.open) return;
+      const m = dt.querySelector(".menu"), r = dt.getBoundingClientRect(), h = m.offsetHeight || 150;
+      const up = r.bottom + h + 8 > window.innerHeight;
+      Object.assign(m.style, { position: "fixed", right: "auto", left: `${Math.max(8, r.right - m.offsetWidth)}px`,
+        top: `${up ? r.top - h - 4 : r.bottom + 4}px` });
+    });
     $$("#tbl [data-addsrv]").forEach((btn) => btn.onclick = () => backendServerForm(s, btn.dataset.addsrv, null, () => load(true)));
     $$("#tbl [data-editsrv]").forEach((btn) => btn.onclick = () => {
       const [px, sv] = [btn.dataset.editsrv.slice(0, btn.dataset.editsrv.indexOf("/")), btn.dataset.editsrv.slice(btn.dataset.editsrv.indexOf("/") + 1)];
@@ -448,6 +485,8 @@ haproxy.cfg not changed` + (r.state ? `; ${r.state}` : "") : (r.stdout || r.stde
   const pref = (k) => (e) => { statsPrefs[k] = e.target.checked; localStorage.setItem("statsPrefs", JSON.stringify(statsPrefs)); k === "clients" ? load(false) : render(); };
   $("#st-clients").onchange = pref("clients");
   $("#st-details").onchange = pref("details");
+  $("#st-problems").onchange = pref("problems");
+  $("#st-q").oninput = (e) => { statsPrefs.q = e.target.value; localStorage.setItem("statsPrefs", JSON.stringify(statsPrefs)); render(); };
   const loadWan = () => wanInfo(s.id).then((w) => { if (token !== routeToken) return; wan = w; render(); });
   loadWan();
   await load(false).catch((e) => toast(e.message, "err"));
