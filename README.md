@@ -17,7 +17,7 @@ other machines over SSH (systemd).
 | **Network view** | Lists the VM's IP addresses and which HAProxy `bind` lines listen on each, and flags binds on IPs the VM doesn't have |
 | **State survives reloads** | Drain / maint / weight / address changes are saved to HAProxy's `server-state-file` before every reload, restart or stop |
 | **Alerts** | Slack, Telegram, any JSON webhook (ntfy, n8n, …), email |
-| **Backups** | Scheduled (every few hours, daily or weekly) and on-demand `.tar.gz` backups of each server's HAProxy config folder and HAProxyUI's own data, with retention. Download them, or open a backed-up `haproxy.cfg` in the Config editor to restore it |
+| **Backups** | Scheduled (every few hours, daily or weekly, in your time zone) and on-demand `.tar.gz` backups of each server's HAProxy config folder and HAProxyUI's own data, with retention. See what changed since the previous backup, and restore a server to a backup (validated, then reloaded) |
 | **Encrypted secrets** | The Cloudflare token, EAB key, Telegram token, SMTP password and Prometheus token are encrypted in the database with a key kept outside it |
 
 ![Dashboard](docs/screenshots/dashboard.png)
@@ -361,7 +361,7 @@ address on port 8080. The certificate is copied over SSH.
 ## Backups
 
 **Backups** in the sidebar. Turn on **Make backups automatically** and pick every N hours, daily or weekly at a time
-of day. Times use the HAProxyUI container's time zone, shown on the page (UTC unless you set `TZ` on the container).
+of day, in the **Time zone** picked there (by default the container's `TZ`, UTC unless set; see below).
 **Back up now** makes one at any time. The newest *N* are kept (14 by default) and older ones deleted after each run.
 
 Each backup is one `haproxyui-backup-<date>-<time>.tar.gz` holding:
@@ -377,9 +377,33 @@ The archives contain private keys, so they are written with mode 600. They go to
 on the same host. To keep copies elsewhere, mount a NAS share into the `haproxyui` container and set it as the
 **Backup folder**. A scheduled backup that fails for any server sends an alert.
 
-**Restoring** `haproxy.cfg`: click **open haproxy.cfg** next to a backup. It opens in the Config editor, and saving
-it goes through the usual diff review and `haproxy -c` check. For anything else, download the archive and copy
-the files back.
+**Changes**: each backup shows how many files differ from the backup before it. Click it to see which, with a diff
+of each config file. Certificates, keys and certbot's files are listed but never shown. `server-state` isn't compared:
+HAProxy rewrites it on every reload. Secrets in HAProxyUI's data are compared by fingerprint, so re-saving the same
+token doesn't count as a change.
+
+**Restoring** a server: click **restore…** next to it in a backup. HAProxyUI compares the backup with what's on the
+server now and shows the differences. **Restore and reload** then:
+
+1. makes a backup of every server's current state (listed as *before a restore*), so the restore can be undone
+   the same way
+2. writes the backup's other files (crt-lists, maps, ...) into the config folder. Certificate files only if you tick
+   **Also restore certificate files**: an older backup may hold certificates older than ones renewed since.
+3. saves `haproxy.cfg` the usual way: `haproxy -c` check, `.bak` copy, install, reload. It shows under
+   **Config → Recent changes**.
+
+If the check fails, the files from step 2 are put back as they were and nothing changes. A restore covers the
+server's HAProxy config folder only. HAProxyUI's own data (servers, certificate settings, app settings) isn't
+restored from the UI: it's in `haproxyui/database.json` in the archive.
+
+To edit a backed-up config before using it, click **open haproxy.cfg**: it opens in the Config editor, and nothing
+is saved until you save it there.
+
+### Time zone
+
+Set `TZ` in `.env` to an IANA name such as `America/Chicago`. `docker-compose.yml` passes it to all three containers:
+HAProxyUI (backup schedules, its logs), HAProxy (log timestamps; the VM's `/usr/share/zoneinfo` is mounted, since the
+haproxy image has no time zone data) and PostgreSQL. The Backups page can set a different zone for the schedule.
 
 ## Stored secrets
 
@@ -414,7 +438,7 @@ startup.
 | `HAPROXYUI_DATA_DIR` | `/data` | ACME/certbot files |
 | `HAPROXYUI_SECRET` | generated | session signing key |
 | `HAPROXYUI_SECRET_KEY` / `HAPROXYUI_SECRET_KEY_FILE` | `/data/secret.key` | key that encrypts stored secrets (see [Stored secrets](#stored-secrets)) |
-| `TZ` | `UTC` | time zone for backup schedules |
+| `TZ` | `UTC` | time zone of all containers, and the default for backup schedules (see [Time zone](#time-zone)) |
 | `HAPROXYUI_DEFAULT_CERT_DIR` | `/usr/local/etc/haproxy/certs` | where the fallback cert is created |
 | `HAPROXYUI_AUTOSTART_GRACE` | `60` | seconds after start before the watchdog acts |
 | `HAPROXYUI_SEED_*` | | registers one server on first run (see compose file) |

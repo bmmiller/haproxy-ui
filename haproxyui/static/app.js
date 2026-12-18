@@ -998,6 +998,21 @@ function eventsTable(ev, showServer) {
 
 // -------------------------------------------------------------- backups ----
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const ZONES = (() => { try { return Intl.supportedValuesOf("timeZone"); } catch { return []; } })();
+
+// Files that differ between two backups, or between a backup and the server now.
+function fileChangesHtml(files) {
+  if (!files.length) return `<div class="muted">No differences.</div>`;
+  const badge = { added: "ok-mark", removed: "lvl-critical", changed: "lvl-warning" };
+  return files.map((f) => `<div style="margin-top:12px"><span class="${badge[f.status] || ""}">${esc(f.status)}</span> <span class="mono">${esc(f.path)}</span>
+    ${f.diff ? diffHtml(f.diff) : f.note ? `<span class="muted"> · ${esc(f.note)}</span>` : ""}</div>`).join("");
+}
+
+function stepsHtml(steps) {
+  return steps.map((x) => `<div style="margin-top:12px"><b>${esc(x.step)}</b> <span class="${x.ok ? "" : "lvl-critical"}">${x.ok ? "ok" : "failed"}</span>
+    ${x.command ? `<span class="muted mono"> $ ${esc(x.command)}</span>` : ""}${x.backup ? `<span class="muted mono"> backup: ${esc(x.backup)}</span>` : ""}
+    ${((x.stdout || "") + (x.stderr || "")).trim() ? `<pre class="out">${esc(((x.stdout || "") + "\n" + (x.stderr || "")).trim())}</pre>` : ""}</div>`).join("");
+}
 
 async function pageBackups(_, token) {
   view.innerHTML = `<div class="page-head"><div><h1>Backups</h1><div class="muted">Scheduled and on-demand copies of each server's HAProxy config folder and HAProxyUI's own data</div></div>
@@ -1026,13 +1041,15 @@ async function pageBackups(_, token) {
             <option value="weekly" ${st.backup_frequency === "weekly" ? "selected" : ""}>Weekly</option></select></label>
           <label data-f="hours">Hours between backups<input name="backup_every_hours" type="number" min="1" max="168" value="${esc(st.backup_every_hours)}"></label>
           <label data-f="weekly">Day<select name="backup_weekday">${WEEKDAYS.map((w, i) => `<option value="${i}" ${+st.backup_weekday === i ? "selected" : ""}>${w}</option>`).join("")}</select></label>
-          <label data-f="daily weekly">Time (${esc(d.tz)})<input name="backup_time" type="time" value="${esc(st.backup_time)}"></label>
+          <label data-f="daily weekly">Time<input name="backup_time" type="time" value="${esc(st.backup_time)}"></label>
+          <label>Time zone<select name="timezone"><option value="">Container default (${esc(d.container_tz)})</option>
+            ${[...new Set([...ZONES, st.timezone].filter(Boolean))].map((z) => `<option ${z === st.timezone ? "selected" : ""}>${esc(z)}</option>`).join("")}</select></label>
           <label>Keep the newest<input name="backup_keep" type="number" min="1" max="1000" value="${esc(st.backup_keep)}"><span class="hint">Older backups are deleted after each run, manual ones included.</span></label>
           <label class="full">Backup folder<input name="backup_dir" value="${esc(st.backup_dir)}" placeholder="${esc(d.default_dir)}">
             <span class="hint">A path inside the HAProxyUI container. Blank keeps them in the haproxyui-data volume; to keep copies off this host, mount a NAS share into the container and put its path here.</span></label>
           <label class="check full"><input type="checkbox" name="backup_include_app" ${st.backup_include_app === "1" ? "checked" : ""}>Include HAProxyUI's own data: servers, certificate settings, app settings and certbot's account</label>
           <div class="full row"><button class="btn primary" type="submit">Save schedule</button>
-            <span class="hint">HAProxyUI's clock: ${clock(d.now)} ${esc(d.tz)}. Times are in this time zone (set <span class="mono">TZ</span> on the container to change it).</span></div>
+            <span class="hint">Now in ${esc(d.tz_name || d.tz)}: ${clock(d.now)} ${esc(d.tz)} (UTC${esc(d.utc_offset)}). Schedule times are in this time zone.</span></div>
         </form></div>
       <div class="card"><h2>Status</h2>
         <div class="kv"><div class="muted">Schedule</div><div>${on ? esc(sched) : `<span class="muted">off: only “Back up now”</span>`}</div>
@@ -1043,12 +1060,15 @@ async function pageBackups(_, token) {
           ${st.backup_include_app === "1" ? "and HAProxyUI's data. Stored secrets such as the Cloudflare token stay encrypted inside it; the key is <span class=\"mono\">secret.key</span> in the data volume (or <span class=\"mono\">HAPROXYUI_SECRET_KEY</span>), so keep a copy of that somewhere safe too." : "."}
           The archives hold private keys: they are readable only by HAProxyUI (mode 600).</p></div></div>
       <div class="card table-wrap" style="margin-top:16px"><h2>Backups (${d.backups.length})</h2>
-        ${d.backups.length ? `<table><thead><tr><th>Made</th><th>How</th><th>Servers</th><th class="num">Size</th><th></th></tr></thead><tbody>
+        ${d.backups.length ? `<table><thead><tr><th>Made</th><th>How</th><th>Servers</th><th>Changes</th><th class="num">Size</th><th></th></tr></thead><tbody>
           ${d.backups.map((b) => `<tr><td>${fmtTime(b.ts)}<div class="muted" style="font-size:12px">${ago(b.ts)}</div></td>
-            <td>${b.trigger === "manual" ? `manual${b.user ? ` · ${esc(b.user)}` : ""}` : "scheduled"}</td>
+            <td>${b.trigger === "manual" ? `manual${b.user ? ` · ${esc(b.user)}` : ""}` : b.trigger === "pre-restore" ? `before a restore${b.user ? ` · ${esc(b.user)}` : ""}` : "scheduled"}</td>
             <td>${b.error ? `<span class="lvl-critical">${esc(b.error)}</span>` : (b.servers || []).map((x) => `<div><span class="${x.ok ? "ok-mark" : "lvl-critical"}">${x.ok ? "✓" : "✗"}</span> ${esc(x.name)}
               <span class="muted">${x.ok ? `${x.files} files` : esc(x.error || "")}</span>
-              ${x.ok ? ` · <a href="#" data-open="${esc(b.name)}" data-srv="${esc(x.name)}" data-id="${x.id}" title="Load this haproxy.cfg into the Config editor; nothing is saved until you save it there">open haproxy.cfg</a>` : ""}</div>`).join("")}</td>
+              ${x.ok ? ` · <a href="#" data-open="${esc(b.name)}" data-srv="${esc(x.name)}" data-id="${x.id}" title="Load this haproxy.cfg into the Config editor; nothing is saved until you save it there">open haproxy.cfg</a>
+                · <a href="#" data-restore="${esc(b.name)}" data-srv="${esc(x.name)}" title="Put this server's config folder back the way it was in this backup, then reload">restore…</a>` : ""}</div>`).join("")}</td>
+            <td>${b.changes == null ? `<span class="muted">${b.previous ? "–" : "first backup"}</span>` : b.changes === 0 ? `<span class="muted">no changes</span>`
+              : `<button class="btn small" data-changes="${esc(b.name)}" title="Compare with the backup before it">${b.changes} file${b.changes === 1 ? "" : "s"} changed</button>`}</td>
             <td class="num">${fmtBytes(b.size)}</td>
             <td class="num" style="white-space:nowrap"><a class="btn small" href="/api/backups/${encodeURIComponent(b.name)}/download" download>Download</a>
               <button class="btn small ghost" data-del="${esc(b.name)}">Delete</button></td></tr>`).join("")}</tbody></table>`
@@ -1060,7 +1080,7 @@ async function pageBackups(_, token) {
       render(await api("/api/backups/settings", { method: "PUT", body: {
         backup_enabled: f.backup_enabled.checked, backup_frequency: f.backup_frequency.value, backup_every_hours: f.backup_every_hours.value,
         backup_weekday: f.backup_weekday.value, backup_time: f.backup_time.value, backup_keep: f.backup_keep.value,
-        backup_dir: f.backup_dir.value, backup_include_app: f.backup_include_app.checked } }));
+        backup_dir: f.backup_dir.value, backup_include_app: f.backup_include_app.checked, timezone: f.timezone.value } }));
       toast("Backup schedule saved", "ok");
     }); };
     $$("[data-del]").forEach((b) => b.onclick = () => busy(b, async () => {
@@ -1078,6 +1098,57 @@ async function pageBackups(_, token) {
       } catch (err) { toast(err.message, "err"); }
     });
   };
+  // Changes since the previous backup.
+  view.addEventListener("click", async (e) => {
+    const c = e.target.closest("[data-changes]");
+    if (c) {
+      e.preventDefault();
+      try {
+        const r = await api(`/api/backups/${encodeURIComponent(c.dataset.changes)}/changes`);
+        openModal(`<h2>Changes in this backup</h2>
+          <p class="muted" style="margin-top:0">${esc(r.name)}<br>compared with the backup before it, ${esc(r.previous)}.
+          Certificates and keys are listed but not shown; <span class="mono">server-state</span> isn't compared (it changes on every reload).</p>
+          ${fileChangesHtml(r.files)}<div class="modal-actions"><button class="btn primary" id="m-close">Close</button></div>`);
+        $("#m-close").onclick = closeModal;
+      } catch (err) { toast(err.message, "err"); }
+      return;
+    }
+    const a = e.target.closest("[data-restore]");
+    if (a) { e.preventDefault(); restoreDialog(a.dataset.restore, a.dataset.srv); }
+  });
+
+  const restoreDialog = async (name, srv) => {
+    openModal(`<h2>Restore ${esc(srv)}</h2><div class="muted">Comparing ${esc(name)} with what's on ${esc(srv)} now…</div>`);
+    let p;
+    try { p = await api(`/api/backups/${encodeURIComponent(name)}/restore?server=${encodeURIComponent(srv)}`); }
+    catch (err) { closeModal(); return toast(err.message, "err"); }
+    const nothing = !p.config.length && !p.certs.length;
+    openModal(`<h2>Restore ${esc(srv)} from this backup?</h2>
+      <p class="muted" style="margin-top:0">${esc(name)}. What would change on ${esc(srv)}:</p>
+      <h3 style="margin-bottom:0">Config files</h3>${fileChangesHtml(p.config)}
+      <h3 style="margin-bottom:4px">Certificates</h3>
+      ${p.certs.length ? `<label class="check"><input type="checkbox" id="rs-certs">Also restore certificate files (${p.certs.length})</label>
+        <div class="hint">Off by default: certificates in an older backup may be older than ones renewed since. If the restored config needs a
+        certificate that's missing now, the check fails and nothing changes; tick this then.</div>${fileChangesHtml(p.certs)}`
+        : `<div class="muted">Same as now.</div>`}
+      <p class="hint">First a backup of the current state of every server is made (shown as “before a restore”), so you can undo this.
+        Then the files are written, haproxy.cfg is checked with <span class="mono">haproxy -c</span> and installed, and HAProxy reloads.
+        If the check fails, nothing is changed.</p>
+      <div id="rs-steps"></div>
+      <div class="modal-actions"><button class="btn ghost" id="rs-cancel">Cancel</button>
+        <button class="btn primary" id="rs-go" ${nothing ? "disabled title=\"The server already matches this backup\"" : ""}>${nothing ? "Already matches" : "Restore and reload"}</button></div>`);
+    $("#rs-cancel").onclick = closeModal;
+    $("#rs-go").onclick = (e) => busy(e.target, async () => {
+      const r = await api(`/api/backups/${encodeURIComponent(name)}/restore`, { method: "POST",
+        body: { server: srv, certs: !!($("#rs-certs") && $("#rs-certs").checked) } });
+      $("#rs-steps").innerHTML = `<h3>Result</h3>${stepsHtml(r.steps)}`;
+      $("#rs-go").classList.add("hidden");
+      $("#rs-cancel").textContent = "Close";
+      toast(r.ok ? `${srv} restored and reloaded` : "Restore failed: see the details", r.ok ? "ok" : "err");
+      load();
+    });
+  };
+
   const load = async () => { const d = await api("/api/backups"); if (token === routeToken) render(d); };
   $("#bk-now").onclick = (e) => busy(e.target, async () => {
     const r = await api("/api/backups/run", { method: "POST" });

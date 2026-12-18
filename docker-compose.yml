@@ -22,6 +22,7 @@ services:
     container_name: 0-haproxyui-db
     restart: unless-stopped
     environment:
+      TZ: ${TZ:-UTC}                        # time zone (IANA name, e.g. America/Chicago): set TZ in .env
       POSTGRES_DB: haproxyui
       POSTGRES_USER: haproxyui
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
@@ -52,6 +53,7 @@ services:
     extra_hosts:
       - "0-haproxy:172.30.0.1"                # HAProxy runs on the host network; this is the host's side of the bridge
     environment:
+      TZ: ${TZ:-UTC}                        # log times and the default for backup schedules (Backups page can override)
       PGHOST: postgres
       PGPORT: "5432"
       PGDATABASE: haproxyui
@@ -78,8 +80,11 @@ services:
         condition: service_healthy          # HAProxyUI creates the fallback cert in certs/ before HAProxy needs it
     network_mode: host                      # binds the VM's IPs directly; no `ports:` (see README → "Ports")
     user: root                              # binds :80/:443; workers drop to the haproxy user (haproxy.cfg `user`)
+    environment:
+      TZ: ${TZ:-UTC}                        # time zone of HAProxy's log timestamps
     volumes:
       - haproxy-config:/usr/local/etc/haproxy   # mount the DIRECTORY, not just the file
+      - /usr/share/zoneinfo:/usr/share/zoneinfo:ro   # the haproxy image has no time zone data; use the VM's
 
 networks:
   haproxy-ui:

@@ -1,5 +1,6 @@
 """HAProxyUI web app: a free, self-hosted HAProxy management panel."""
 import asyncio
+import base64
 import hashlib
 import hmac
 import logging
@@ -582,6 +583,56 @@ def _validate_at(server, path):
     return remote.run(server, cmd, 30), cmd
 
 
+def _apply_config(s, content, mode, files=None, base_sha=""):
+    """Upload content to a temp file, validate it, back up the old config, swap it in, then optionally
+    reload or restart. Returns (ok, steps, old config text). Callers hold _save_locks[server id]."""
+    path = s["config_path"]
+    tmp = f"{path}.haproxyui.tmp"
+    steps = []
+    old = remote.read_file(s, path)
+    old = old.out if old.ok else None
+    if base_sha and (old is None or _sha(old) != base_sha):
+        steps.append({"step": "check", "ok": False, "stdout": "", "conflict": True,
+                      "stderr": "haproxy.cfg changed since you loaded it (another tab, browser or user saved a change). "
+                                "Nothing was saved, so that change is kept. Load the latest config and redo your edit."})
+        return False, steps, old
+    # Generated crt-list files are named by their content, so writing them never changes what the running
+    # HAProxy loads; the config that uses them is validated next.
+    if files:
+        d = _crt_list_dir(s)
+        r = remote.run(s, f"mkdir -p {shlex.quote(d)}")
+        for fp, text in files.items():
+            if r.ok:
+                r = remote.write_file(s, fp, text)
+        steps.append({"step": "crt-list", "command": f"write {', '.join(files)}", **r.as_dict()})
+        if not r.ok:
+            return False, steps, old
+    w = remote.write_file(s, tmp, content)
+    steps.append({"step": "upload", **w.as_dict()})
+    if not w.ok:
+        return False, steps, old
+    v, cmd = _validate_at(s, tmp)
+    steps.append({"step": "validate", "command": cmd, **v.as_dict()})
+    if not v.ok or mode == "validate":
+        remote.run(s, f"rm -f {shlex.quote(tmp)}")
+        return v.ok, steps, old
+    backup = f"{path}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
+    b = remote.run(s, f"cp -p {shlex.quote(path)} {shlex.quote(backup)} 2>/dev/null; mv {shlex.quote(tmp)} {shlex.quote(path)}")
+    steps.append({"step": "install", "backup": backup, **b.as_dict()})
+    if not b.ok:
+        return False, steps, old
+    _prune_crt_lists(s, content)
+    if mode in ("save_reload", "save_restart"):
+        action = "reload" if mode == "save_reload" else "restart"
+        r, state_msg = live.service_with_state(s, action)
+        if state_msg:
+            steps.append({"step": "server state", "ok": state_msg.startswith("server state saved"),
+                          "stdout": state_msg, "stderr": ""})
+        steps.append({"step": action, "command": remote.service_cmd(s, action), **r.as_dict()})
+        return r.ok, steps, old
+    return True, steps, old
+
+
 @app.post("/api/servers/{server_id}/config")
 async def save_config(server_id: int, request: Request, user=Depends(require_user)):
     """Write to a temp file, validate it, back up the old config, swap it in, then optionally reload."""
@@ -595,53 +646,10 @@ async def save_config(server_id: int, request: Request, user=Depends(require_use
     what = str(body.get("summary") or "").strip()[:120]          # e.g. "Edited backend app" from the form editor
     base_sha = str(body.get("base_sha") or "")                   # the file the edit was made against, if known
     path = s["config_path"]
-    tmp = f"{path}.haproxyui.tmp"
     files = _crt_list_files(s, body.get("files"))
 
     def work():
-        steps = []
-        old = remote.read_file(s, path)
-        old = old.out if old.ok else None
-        if base_sha and (old is None or _sha(old) != base_sha):
-            steps.append({"step": "check", "ok": False, "stdout": "", "conflict": True,
-                          "stderr": "haproxy.cfg changed since you loaded it (another tab, browser or user saved a change). "
-                                    "Nothing was saved, so that change is kept. Load the latest config and redo your edit."})
-            return False, steps, old
-        # Generated crt-list files are named by their content, so writing them never changes what the running
-        # HAProxy loads; the config that uses them is validated next.
-        if files:
-            d = _crt_list_dir(s)
-            r = remote.run(s, f"mkdir -p {shlex.quote(d)}")
-            for fp, text in files.items():
-                if r.ok:
-                    r = remote.write_file(s, fp, text)
-            steps.append({"step": "crt-list", "command": f"write {', '.join(files)}", **r.as_dict()})
-            if not r.ok:
-                return False, steps, old
-        w = remote.write_file(s, tmp, content)
-        steps.append({"step": "upload", **w.as_dict()})
-        if not w.ok:
-            return False, steps, old
-        v, cmd = _validate_at(s, tmp)
-        steps.append({"step": "validate", "command": cmd, **v.as_dict()})
-        if not v.ok or mode == "validate":
-            remote.run(s, f"rm -f {shlex.quote(tmp)}")
-            return v.ok, steps, old
-        backup = f"{path}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-        b = remote.run(s, f"cp -p {shlex.quote(path)} {shlex.quote(backup)} 2>/dev/null; mv {shlex.quote(tmp)} {shlex.quote(path)}")
-        steps.append({"step": "install", "backup": backup, **b.as_dict()})
-        if not b.ok:
-            return False, steps, old
-        _prune_crt_lists(s, content)
-        if mode in ("save_reload", "save_restart"):
-            action = "reload" if mode == "save_reload" else "restart"
-            r, state_msg = live.service_with_state(s, action)
-            if state_msg:
-                steps.append({"step": "server state", "ok": state_msg.startswith("server state saved"),
-                              "stdout": state_msg, "stderr": ""})
-            steps.append({"step": action, "command": remote.service_cmd(s, action), **r.as_dict()})
-            return r.ok, steps, old
-        return True, steps, old
+        return _apply_config(s, content, mode, files, base_sha)
 
     def work_logged():
         with _save_locks.setdefault(server_id, threading.Lock()), live.tracking() as cmds:
@@ -1073,6 +1081,120 @@ def backup_config(name: str, server: str, user=Depends(require_user)):
         return {"content": backups.server_config(name, server)}
     except (FileNotFoundError, KeyError) as e:
         raise HTTPException(404, str(e))
+
+
+@app.get("/api/backups/{name}/changes")
+def backup_changes(name: str, user=Depends(require_user)):
+    """What changed since the backup before this one."""
+    _backup_path(name)
+    return backups.changes(name)
+
+
+def _backup_server(name, server_name):
+    _backup_path(name)
+    try:
+        entry, files = backups.server_files(name, server_name)
+    except (FileNotFoundError, KeyError) as e:
+        raise HTTPException(404, str(e))
+    s = db.one("SELECT * FROM servers WHERE id=?", (entry["id"],)) or \
+        db.one("SELECT * FROM servers WHERE name=?", (server_name,))
+    if not s:
+        raise HTTPException(404, f"Server {server_name} no longer exists in HAProxyUI")
+    return s, files
+
+
+@app.get("/api/backups/{name}/restore")
+async def restore_preview(name: str, server: str, user=Depends(require_user)):
+    """What restoring this server's config folder from the backup would change."""
+    s, _ = _backup_server(name, server)
+    try:
+        return await run_in_threadpool(backups.restore_preview, name, s, server)
+    except RuntimeError as e:
+        raise HTTPException(502, f"Could not read the current files on {s['name']}: {e}")
+
+
+def _extract(s, files):
+    """Write {relative path: bytes} into the server's config folder."""
+    d = posixpath.dirname(s["config_path"])
+    data = base64.b64encode(backups.tar_of(files)).decode()
+    r = remote.run(s, f"base64 -d | tar -xzf - -C {shlex.quote(d)}", timeout=120, stdin_data=data)
+    return r, f"extract {len(files)} file(s) into {d}: {', '.join(sorted(files))[:300]}"
+
+
+@app.post("/api/backups/{name}/restore")
+async def restore_backup(name: str, request: Request, user=Depends(require_user)):
+    """Restore one server's HAProxy config folder from a backup, then reload.
+
+    haproxy.cfg goes through the usual save path (validate with haproxy -c, keep a .bak, install, reload).
+    Other files (crt-lists, maps, ...) are written first so the new config can find them; certificates only
+    when asked. If the config doesn't validate, those files are put back as they were. A "pre-restore"
+    backup of everything is made first, so a restore can itself be undone."""
+    body = await request.json()
+    server_name = str(body.get("server") or "")
+    with_certs = bool(body.get("certs"))
+    s, files = _backup_server(name, server_name)
+    cfg_name = posixpath.basename(s["config_path"])
+    if cfg_name not in files:
+        raise HTTPException(404, f"{cfg_name} isn't in this backup for {server_name}")
+    content = files[cfg_name].decode()
+    extra = {k: v for k, v in files.items()
+             if k != cfg_name and not backups._skip(k) and (with_certs or not backups.is_cert_file(k))}
+
+    def work():
+        steps = []
+        current = backups.live_files(s)
+        try:
+            pre = backups.run("pre-restore", user)
+            steps.append({"step": "backup current state", "ok": True, "stdout": pre["name"], "stderr": ""})
+        except Exception as e:
+            steps.append({"step": "backup current state", "ok": False, "stdout": "", "stderr": str(e)})
+            return False, steps, None, None
+        changed = {k: v for k, v in extra.items() if current.get(k) != v}
+        if changed:
+            r, cmd = _extract(s, changed)
+            steps.append({"step": "restore files", "command": cmd, **r.as_dict()})
+            if not r.ok:
+                return False, steps, None, pre["name"]
+        ok, st, old = _apply_config(s, content, "save_reload")
+        steps += st
+        if changed and not any(x["step"] == "install" for x in st):
+            # The config wasn't installed: put the other files back the way they were.
+            back = {k: current[k] for k in changed if k in current}
+            new_only = [k for k in changed if k not in current]
+            msgs, rb_ok = [], True
+            if back:
+                r, cmd = _extract(s, back)
+                rb_ok = r.ok
+                msgs.append(cmd)
+            if new_only:
+                d = posixpath.dirname(s["config_path"])
+                r = remote.run(s, "rm -f " + " ".join(shlex.quote(posixpath.join(d, k)) for k in new_only))
+                rb_ok = rb_ok and r.ok
+                # Folders the restore created (e.g. maps/): remove them again if now empty, deepest first.
+                dirs = sorted({posixpath.dirname(k) for k in new_only if posixpath.dirname(k)}, key=len, reverse=True)
+                if dirs:
+                    remote.run(s, "; ".join(f"rmdir {shlex.quote(posixpath.join(d, x))} 2>/dev/null" for x in dirs) + "; true")
+                msgs.append("remove " + ", ".join(new_only))
+            steps.append({"step": "undo restored files", "ok": rb_ok, "stdout": "; ".join(msgs), "stderr": ""})
+        return ok, steps, old, pre["name"]
+
+    def work_logged():
+        with _save_locks.setdefault(s["id"], threading.Lock()), live.tracking() as cmds:
+            ok, steps, old, pre = work()
+            change = None
+            if any(st["step"] == "install" for st in steps):
+                shell = [{"kind": "shell", "step": st["step"], "cmd": st.get("command") or st["step"],
+                          "ok": st.get("ok", True), "out": ((st.get("stderr") or st.get("stdout") or "")).strip()[-400:]}
+                         for st in steps if st["step"] in ("restore files", "validate", "install", "reload")]
+                change = changes.record(s["id"], user, "backup", f"Restored from {name}, reloaded", ok, old, content,
+                                        list(cmds) + shell, note=f"Undo: restore {pre}" if pre else "")
+        return ok, steps, change, pre
+
+    ok, steps, change, pre = await run_in_threadpool(work_logged)
+    db.log_event(s["id"], "config", "info" if ok else "warning",
+                 f"{user} {'restored' if ok else 'failed to restore'} {s['name']} from backup {name}"
+                 + (" (with certificates)" if with_certs else ""))
+    return {"ok": ok, "steps": steps, "change": change, "pre_restore": pre}
 
 
 @app.post("/api/alerts/test")

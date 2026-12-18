@@ -172,6 +172,7 @@ DEFAULT_SETTINGS = {
     "backup_weekday": "6",            # 0 = Monday
     "backup_keep": "14",
     "backup_dir": "",                 # blank = <data dir>/backups
+    "timezone": "",                   # IANA name for backup schedules; blank = the container's TZ
     "backup_include_app": "1",        # also HAProxyUI's database and certbot data
 }
 
