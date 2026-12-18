@@ -822,6 +822,60 @@ async def list_backups(server_id: int, user=Depends(require_user)):
     return {"backups": [l for l in res.out.splitlines() if l.strip()]}
 
 
+CRT_REF = re.compile(r"(?<!\S)(crt-list|crt)\s+(\S+)")
+
+
+def _crt_list_entries(text):
+    """Lines of a crt-list file: [{cert, opts, sni, folder}]. Comments are skipped except HAProxyUI's folder marks."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        folder = line.startswith(sections.FOLDER_MARK)
+        if folder:
+            line = line[len(sections.FOLDER_MARK):].strip()
+        elif not line or line.startswith("#"):
+            continue
+        cert, _, rest = line.partition(" ")
+        opts, rest = "", rest.strip()
+        if rest.startswith("["):
+            opts, _, rest = rest[1:].partition("]")
+        out.append({"cert": cert, "opts": opts.strip(), "sni": rest.split(), "folder": folder})
+    return out
+
+
+@app.get("/api/servers/{server_id}/config/certs")
+async def config_certs(server_id: int, user=Depends(require_user)):
+    """What the bind lines of haproxy.cfg load: each crt-list file's certificates and SNI names, and the
+    name, host names and expiry of every certificate, for the Config tab to show under those lines."""
+    s = _get_server(server_id)
+
+    def work():
+        cfg = remote.read_file(s, s["config_path"])
+        if not cfg.ok:
+            raise HTTPException(502, f"Could not read {s['config_path']}: {cfg.err.strip()}")
+        base = posixpath.dirname(s["config_path"])
+        lists, crts = {}, []
+        for line in cfg.out.splitlines():
+            if not line.strip().startswith("bind "):
+                continue
+            for kind, ref in CRT_REF.findall(line.split(" #")[0]):
+                full = ref if ref.startswith("/") else posixpath.join(base, ref)
+                if kind == "crt":
+                    crts.append(ref)
+                elif ref not in lists:
+                    r = remote.read_file(s, full)
+                    lists[ref] = {"entries": _crt_list_entries(r.out)} if r.ok else {"error": (r.err or "could not read").strip()}
+        paths = crts + [e["cert"] for l in lists.values() for e in l.get("entries", [])]
+        folders, certinfo = certs.scan_installed(s, list(dict.fromkeys(paths)))
+        for f in folders:   # folder entries: list what is in them
+            for fi in f["files"]:
+                certinfo.setdefault(fi["path"], fi)
+        return {"crt_lists": lists, "certs": certinfo,
+                "folders": {f["path"]: [fi["path"] for fi in f["files"]] for f in folders}}
+
+    return await run_in_threadpool(work)
+
+
 @app.get("/api/servers/{server_id}/config/backup")
 async def read_backup(server_id: int, path: str, user=Depends(require_user)):
     s = _get_server(server_id)
