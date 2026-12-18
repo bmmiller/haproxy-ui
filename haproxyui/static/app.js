@@ -117,6 +117,29 @@ function watchConfig(s, token, sha, onChange) {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && watchConfig.current) watchConfig.current.check(); });
 
+// Clipboard: the async API needs HTTPS (or localhost) and can be blocked by the browser; then try the
+// older hidden-textarea copy. Resolves true if copied, false if both were refused.
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch { /* try the old way */ }
+  const ta = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+  ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { /* refused */ }
+  ta.remove();
+  return ok;
+}
+
+// Copy, or if the browser refuses, show the text selected so Ctrl+C / Cmd+C copies it.
+async function copyOrShow(text, what) {
+  if (await copyText(text)) return toast(`Copied ${what}`, "ok");
+  openModal(`<h2>Copy ${esc(what)}</h2><p class="muted" style="margin-top:0">Your browser blocked automatic copying. The text is selected: press Ctrl+C (Cmd+C on a Mac).</p>
+    <textarea id="copy-ta" class="code" readonly style="min-height:50vh">${esc(text)}</textarea>
+    <div class="modal-actions"><button class="btn primary" id="copy-close">Close</button></div>`);
+  $("#copy-ta").select();
+  $("#copy-close").onclick = closeModal;
+}
+
 const staleBanner = (msg, buttons) => `<div class="card stale-banner"><span class="dot amber"></span><span>${msg}</span>
   <span class="row" style="margin-left:auto">${buttons}</span></div>`;
 
@@ -646,7 +669,8 @@ async function tabConfig(s, token) {
       <div class="row" style="justify-content:space-between;margin-bottom:10px">
         <div class="seg"><button data-view="view">Current config</button><button data-view="edit">Edit</button></div>
         <div class="row"><span id="dirty" class="pill hidden"><span class="dot amber"></span>unsaved edits</span>
-          <span class="muted mono" id="cfg-meta"></span><button class="btn small" id="cfg-refresh">Refresh</button></div></div>
+          <span class="muted mono" id="cfg-meta"></span><button class="btn small" id="cfg-copy" title="Copy the whole haproxy.cfg as it is on the server">Copy</button>
+          <button class="btn small" id="cfg-refresh">Refresh</button></div></div>
       <div id="cfg-stale"></div>
       <div id="cfg-view" class="cfg-view">Loading…</div>
       <div id="cfg-edit" class="hidden"><textarea id="cfg" class="code" spellcheck="false"></textarea>
@@ -743,6 +767,7 @@ async function tabConfig(s, token) {
     if (e.key === "Tab") { e.preventDefault(); const t = e.target, p = t.selectionStart; t.setRangeText("    ", p, t.selectionEnd, "end"); setDirty(); }
   });
   $("#cfg-refresh").onclick = () => { loadCfg(); loadChanges(); };
+  $("#cfg-copy").onclick = () => copyOrShow(current, `haproxy.cfg (${current.replace(/\n$/, "").split("\n").length} lines)`);
   $("#discard").onclick = () => { st.draft = null; $("#cfg").value = current; setDirty(); };
   $("#review").onclick = (e) => busy(e.target, async () => {
     const d = await review();
