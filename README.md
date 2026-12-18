@@ -278,6 +278,10 @@ focus the handle and use ↑ ↓), then **Save order…**. Each section moves wi
 lines right above it. The order doesn't change routing, so it's saved without a reload.
 Renaming a backend also updates the `use_backend` / `default_backend` lines that point at it. `listen` sections
 are edited on the Config tab.
+**Tags** group frontends, shared frontends and backends: the tag button on each row picks colored tags (or makes
+new ones), and the tag bar above the list, here and on Live stats, shows only the tags you click or groups the
+lists by tag. Tags live in HAProxyUI's database, not in haproxy.cfg; they follow a rename made in HAProxyUI and are
+included in app backups. Drag to reorder is off while the list is filtered or grouped.
 
 ## Live changes through the Runtime API
 

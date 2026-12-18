@@ -93,12 +93,128 @@ const ICON_PATHS = {
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
+  tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
   palette: '<circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2a10 10 0 0 0 0 20c1 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H17a5 5 0 0 0 5-5C22 6 17.5 2 12 2z"/>',
 };
 function ic(name) {
   return `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`;
 }
 $$("[data-icon]").forEach((el) => el.insertAdjacentHTML("afterbegin", ic(el.dataset.icon)));
+
+// ---- Tags: colored labels for grouping frontends, shared frontends and backends (stored in HAProxyUI, not haproxy.cfg).
+const TAG_COLORS = [["Red", "#ef4444"], ["Orange", "#f97316"], ["Amber", "#f59e0b"], ["Green", "#22c55e"], ["Teal", "#14b8a6"],
+  ["Cyan", "#06b6d4"], ["Blue", "#3b82f6"], ["Indigo", "#6366f1"], ["Violet", "#8b5cf6"], ["Pink", "#ec4899"], ["Gray", "#64748b"]];
+const tagView = Object.assign({ filter: [], group: false }, JSON.parse(localStorage.getItem("tagView") || "{}"));
+const saveTagView = () => localStorage.setItem("tagView", JSON.stringify(tagView));
+const NO_TAGS = { tags: [], assigned: {}, byId: {} };
+async function loadTags(sid) {
+  const [tags, assigned] = await Promise.all([api("/api/tags"), api(`/api/servers/${sid}/tags`)]);
+  tagView.filter = tagView.filter.filter((id) => tags.some((t) => t.id === id));   // a deleted tag can't stay selected
+  return { tags, assigned, byId: Object.fromEntries(tags.map((t) => [t.id, t])) };
+}
+const tagChip = (t) => `<span class="tag-chip" style="--tag:${esc(t.color)}">${esc(t.name)}</span>`;
+const tagChips = (T, key) => (T.assigned[key] || []).map((id) => T.byId[id]).filter(Boolean).map(tagChip).join("");
+const tagIds = (T, keys) => keys.flatMap((k) => T.assigned[k] || []);
+const tagMatch = (T, keys) => !tagView.filter.length || tagIds(T, keys).some((id) => tagView.filter.includes(id));
+// Rows for a list, as {keys: ["backend/app", ...], html: "<tbody>…"}: in config order, or under one heading per tag
+// (an item with two tags shows under both; untagged items last).
+function groupedRows(T, items, cols) {
+  if (!items.length) return `<tbody><tr><td colspan="${cols}" class="muted">Nothing has the selected tag${tagView.filter.length > 1 ? "s" : ""}.</td></tr></tbody>`;
+  if (!tagView.group) return items.map((i) => i.html).join("");
+  const groups = T.tags.filter((t) => !tagView.filter.length || tagView.filter.includes(t.id))
+    .map((t) => ({ tag: t, items: items.filter((i) => tagIds(T, i.keys).includes(t.id)) })).filter((g) => g.items.length);
+  const untagged = items.filter((i) => !tagIds(T, i.keys).length);
+  if (untagged.length) groups.push({ tag: null, items: untagged });
+  return groups.map((g) => `<tbody class="tag-group"><tr><td colspan="${cols}">${g.tag ? tagChip(g.tag) : `<span class="muted">Untagged</span>`}
+      <span class="muted">${g.items.length}</span></td></tr></tbody>` + g.items.map((i) => i.html).join("")).join("");
+}
+// The bar above a list: click tags to show only those, group by tag, manage tags.
+function tagBar(el, T, changed) {
+  if (!el) return;
+  el.innerHTML = `<div class="tag-bar"><span class="muted tag-bar-label">${ic("tag")}Tags</span>
+    ${T.tags.map((t) => `<button type="button" class="tag-chip tag-filter ${tagView.filter.includes(t.id) ? "on" : ""}" style="--tag:${esc(t.color)}" data-tf="${t.id}"
+        title="Show only items tagged ${esc(t.name)} (click more tags to add them)">${esc(t.name)}</button>`).join("") || `<span class="muted">none yet</span>`}
+    ${tagView.filter.length ? `<button type="button" class="btn small ghost" data-tf-clear>Show all</button>` : ""}
+    <span class="tag-bar-tools">${T.tags.length ? `<label class="check"><input type="checkbox" data-tgroup ${tagView.group ? "checked" : ""}>Group by tag</label>` : ""}
+      <button type="button" class="btn small" data-tmanage>${ic("edit")}${T.tags.length ? "Manage tags" : "Create tags"}</button></span></div>`;
+  $$("[data-tf]", el).forEach((b) => b.onclick = () => {
+    const id = +b.dataset.tf;
+    tagView.filter = tagView.filter.includes(id) ? tagView.filter.filter((x) => x !== id) : [...tagView.filter, id];
+    saveTagView(); changed();
+  });
+  $("[data-tf-clear]", el)?.addEventListener("click", () => { tagView.filter = []; saveTagView(); changed(); });
+  $("[data-tgroup]", el)?.addEventListener("change", (e) => { tagView.group = e.target.checked; saveTagView(); changed(); });
+  $("[data-tmanage]", el).onclick = () => tagManager(changed);
+}
+const swatches = (sel) => `<div class="swatches">${TAG_COLORS.map(([n, c]) =>
+  `<button type="button" class="swatch ${c === sel ? "on" : ""}" style="--tag:${c}" data-c="${c}" title="${n}" aria-label="${n}"></button>`).join("")}</div>`;
+const pickSwatch = (box) => $$(".swatch", box).forEach((b) => b.onclick = () => { $$(".swatch", box).forEach((x) => x.classList.toggle("on", x === b)); });
+const swatchValue = (box) => $(".swatch.on", box)?.dataset.c;
+
+// Which tags one frontend / shared frontend / backend has.
+function tagPicker(s, kind, name, T, done, checked) {
+  const key = `${kind}/${name}`;
+  checked = checked || new Set(T.assigned[key] || []);
+  const label = { frontend: "frontend", shared: "shared frontend", backend: "backend" }[kind];
+  const used = TAG_COLORS.map((x) => x[1]).find((c) => !T.tags.some((t) => t.color === c)) || TAG_COLORS[6][1];
+  openModal(`<h2>${ic("tag")} Tags for ${label} <span class="mono">${esc(name)}</span></h2>
+    <div class="tag-pick">${T.tags.map((t) => `<label class="check"><input type="checkbox" value="${t.id}" ${checked.has(t.id) ? "checked" : ""}>${tagChip(t)}</label>`).join("")
+      || `<p class="muted" style="margin:0">No tags yet: make the first one below.</p>`}</div>
+    <div class="tag-new"><input id="nt-name" placeholder="New tag, e.g. Media" maxlength="40">${swatches(used)}<button type="button" class="btn small" id="nt-add">Add</button></div>
+    <div class="modal-actions"><button class="btn" id="tp-manage" style="margin-right:auto">${ic("edit")}Manage tags…</button>
+      <button class="btn" id="tp-cancel">Cancel</button><button class="btn primary" id="tp-save">Save</button></div>`);
+  const sync = () => $$(".tag-pick input").forEach((i) => i.checked ? checked.add(+i.value) : checked.delete(+i.value));
+  pickSwatch($(".tag-new"));
+  $("#nt-add").onclick = (e) => busy(e.target, async () => {
+    sync();
+    const t = await api("/api/tags", { method: "POST", body: { name: $("#nt-name").value, color: swatchValue($(".tag-new")) } });
+    T.tags = [...T.tags, t].sort((a, b) => a.name.localeCompare(b.name)); T.byId[t.id] = t;
+    checked.add(t.id);
+    tagPicker(s, kind, name, T, done, checked);
+  });
+  $("#nt-name").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("#nt-add").click(); } };
+  $("#tp-cancel").onclick = closeModal;
+  $("#tp-manage").onclick = () => tagManager(done);
+  $("#tp-save").onclick = (e) => busy(e.target, async () => {
+    sync();
+    await api(`/api/servers/${s.id}/tags`, { method: "PUT", body: { kind, name, tags: [...checked] } });
+    closeModal(); done();
+  });
+}
+
+// Create, rename, recolor and delete tags (for every server).
+async function tagManager(done) {
+  const tags = await api("/api/tags");
+  const row = (t) => `<div class="tag-row" data-id="${t.id || ""}"><input value="${esc(t.name || "")}" placeholder="Tag name" maxlength="40">
+      ${swatches(t.color)}<button type="button" class="btn small danger icon-only" data-del title="Delete this tag (removes it everywhere)">✕</button></div>`;
+  openModal(`<h2>${ic("tag")} Tags</h2>
+    <p class="muted" style="margin-top:0">Tags group frontends and backends on the Frontends &amp; backends and Live stats tabs.
+      They are kept in HAProxyUI, not in haproxy.cfg, and are shared by all servers.</p>
+    <div id="tm-rows">${tags.map(row).join("")}</div>
+    <button type="button" class="btn small" id="tm-add" style="margin-top:8px">+ New tag</button>
+    <div class="modal-actions"><button class="btn" id="tm-cancel">Cancel</button><button class="btn primary" id="tm-save">Save</button></div>`);
+  const wire = (el) => { pickSwatch(el); $("[data-del]", el).onclick = () => { el.classList.toggle("deleted"); }; };
+  $$("#tm-rows .tag-row").forEach(wire);
+  $("#tm-add").onclick = () => {
+    const c = TAG_COLORS.map((x) => x[1]).find((c) => !$$("#tm-rows .swatch.on").some((s) => s.dataset.c === c)) || TAG_COLORS[6][1];
+    $("#tm-rows").insertAdjacentHTML("beforeend", row({ color: c }));
+    const el = $("#tm-rows").lastElementChild; wire(el); $("input", el).focus();
+  };
+  $("#tm-cancel").onclick = closeModal;
+  $("#tm-save").onclick = (e) => busy(e.target, async () => {
+    const rows = $$("#tm-rows .tag-row");
+    const doomed = rows.filter((r) => r.classList.contains("deleted") && r.dataset.id);
+    if (doomed.length && !confirm(`Delete ${doomed.map((r) => $("input", r).value).join(", ")}? It is removed from every frontend and backend.`)) return;
+    for (const r of rows) {
+      const id = r.dataset.id, body = { name: $("input", r).value.trim(), color: swatchValue(r) };
+      if (r.classList.contains("deleted")) { if (id) await api(`/api/tags/${id}`, { method: "DELETE" }); continue; }
+      if (!id) { if (body.name) await api("/api/tags", { method: "POST", body }); continue; }
+      const old = tags.find((t) => t.id == id);
+      if (old.name !== body.name || old.color !== body.color) await api(`/api/tags/${id}`, { method: "PUT", body });
+    }
+    closeModal(); toast("Tags saved", "ok"); done();
+  });
+}
 
 // ---- Your account (the gear by your name): appearance + password. App-wide settings stay on Settings.
 function accountModal() {
@@ -453,8 +569,9 @@ async function tabStats(s, token) {
         <label class="check" title="Show each server's open client connections (runtime API)"><input type="checkbox" id="st-clients" ${statsPrefs.clients ? "checked" : ""}>Clients</label>
         <label class="check" title="Show weight, health check and error columns"><input type="checkbox" id="st-details" ${statsPrefs.details ? "checked" : ""}>Details</label>
         <span class="muted" id="upd"></span></div></div>
+    <div id="st-tags"></div>
     <div id="tbl"></div>`;
-  let d = null, wan = {};
+  let d = null, wan = {}, T = NO_TAGS;
   const sessCell = (cur, lim) => `${fmtNum(cur ?? 0)}${lim ? ` <span class="muted">/ ${fmtNum(lim)}</span>` : ""}`;
   // Status as a pill, like the Frontends & backends tab: a colored dot and the state in words.
   const pill = (r) => {
@@ -496,10 +613,13 @@ async function tabStats(s, token) {
 
     // ---- Frontends: one row each
     const fShown = fronts.filter((r) => has(r.proxy) && (!statsPrefs.problems || isProblem(r)));
+    tagBar($("#st-tags"), T, () => { render(); loadT(); });
+    const fItems = fShown.filter((r) => tagMatch(T, [`frontend/${r.proxy}`])).map((r) => ({ keys: [`frontend/${r.proxy}`],
+      html: `<tbody class="${wan[r.proxy] ? "wan" : ""}"><tr><td><b>${esc(r.proxy)}</b>${wan[r.proxy] ? wanTag(wan[r.proxy]) : ""}${tagChips(T, `frontend/${r.proxy}`)}</td>
+          <td>${pill(r)}</td>${nums(r, r.req_rate)}${details ? `<td class="num">${errs(r)}</td>` : ""}</tr></tbody>` }));
     if (fShown.length) {
-      const rows = fShown.map((r) => `<tbody class="${wan[r.proxy] ? "wan" : ""}"><tr><td><b>${esc(r.proxy)}</b>${wan[r.proxy] ? wanTag(wan[r.proxy]) : ""}</td>
-          <td>${pill(r)}</td>${nums(r, r.req_rate)}${details ? `<td class="num">${errs(r)}</td>` : ""}</tr></tbody>`).join("");
-      html += `<div class="card table-wrap lstats-card"><h2>Frontends <span class="muted">${fShown.length}${fShown.length !== fronts.length ? ` of ${fronts.length}` : ""}</span></h2>
+      const rows = groupedRows(T, fItems, 7 + (details ? 1 : 0));
+      html += `<div class="card table-wrap lstats-card"><h2>Frontends <span class="muted">${fItems.length}${fItems.length !== fronts.length ? ` of ${fronts.length}` : ""}</span></h2>
         <table class="lstats"><thead><tr><th>Name</th><th>Status</th><th class="num">Sessions</th><th class="num">req/s</th><th class="num">Total</th>
           <th class="num">In / out</th>${details ? `<th class="num">Errors</th>` : ""}</tr></thead>${rows}</table></div>`;
     }
@@ -507,7 +627,10 @@ async function tabStats(s, token) {
     // ---- Backends: the backend's own row (its totals), then its servers as ↳ rows, then their clients
     const cols = 9 + (details ? 3 : 0);
     let shownB = 0, shownS = 0, body = "";
+    const bItems = [];
     for (const b of backends) {
+      if (!tagMatch(T, [`backend/${b.proxy}`])) continue;
+      const start = body.length;
       const all = servers(b.proxy);
       let srvs = has(b.proxy) ? all : all.filter((r) => has(r.svname, r.addr));
       if (statsPrefs.problems) srvs = srvs.filter(isProblem);
@@ -516,7 +639,7 @@ async function tabStats(s, token) {
       const bad = all.filter(isProblem).length;
       const anyDown = [b, ...all].some((r) => /^DOWN|^STOP/i.test(r.status || ""));
       body += `<tbody class="${anyDown ? "has-down" : isProblem(b) || bad ? "has-warn" : ""}"><tr class="be-row">
-        <td><b>${esc(b.proxy)}</b> <span class="muted">${all.length ? `${all.length - bad}/${all.length} up` : "no servers"}</span></td><td></td>
+        <td><b>${esc(b.proxy)}</b> <span class="muted">${all.length ? `${all.length - bad}/${all.length} up` : "no servers"}</span>${tagChips(T, `backend/${b.proxy}`)}</td><td></td>
         <td>${pill(b)}</td>${nums(b, b.req_rate)}${changed(b)}${details ? `<td></td><td></td><td class="num">${errs(b)}</td>` : ""}
         <td class="num st-act">${rt ? `<button class="btn small" data-addsrv="${esc(b.proxy)}" title="Add a server to ${esc(b.proxy)}">+ Server</button>` : ""}</td></tr>`;
       if (!srvs.length && all.length) body += `<tr class="sub"><td colspan="${cols}" class="muted srv">No matching servers</td></tr>`;
@@ -536,13 +659,15 @@ async function tabStats(s, token) {
         if (cl.length > 10) body += `<tr class="sub client"><td colspan="${cols}" class="muted">+ ${cl.length - 10} more connections</td></tr>`;
       }
       body += `</tbody>`;
+      bItems.push({ keys: [`backend/${b.proxy}`], html: body.slice(start) });
     }
+    body = groupedRows(T, bItems, cols);
     if (backends.length) {
       const count = `${shownB}${shownB !== backends.length ? ` of ${backends.length}` : ""} · ${shownS} servers`;
       html += `<div class="card table-wrap lstats-card"><h2>Backends <span class="muted">${count}</span></h2>` + (shownB
         ? `<table class="lstats btbl2"><thead><tr><th>Name</th><th>Address</th><th>Status</th><th class="num">Sessions</th><th class="num">req/s</th>
             <th class="num">Total</th><th class="num">In / out</th><th class="num">Changed</th>${details ? `<th class="num">Weight</th><th>Check</th><th class="num">Errors</th>` : ""}<th></th></tr></thead>${body}</table>`
-        : `<div class="empty">${statsPrefs.problems ? "No problems: every server is up." : "Nothing matches the filter."}</div>`) + `</div>`;
+        : `<div class="empty">${statsPrefs.problems ? "No problems: every server is up." : tagView.filter.length ? "Nothing has the selected tags." : "Nothing matches the filter."}</div>`) + `</div>`;
     }
     if (!fShown.length && !backends.length) html = `<div class="empty">No frontends or backends.</div>`;
     $("#tbl").innerHTML = html + (statsPrefs.clients && !rt ? `<p class="hint">Client connections need the runtime API (a <span class="mono">socket:</span> stats source).</p>` : "");
@@ -587,9 +712,12 @@ haproxy.cfg not changed` + (r.state ? `; ${r.state}` : "") : (r.stdout || r.stde
   $("#st-q").oninput = (e) => { statsPrefs.q = e.target.value; localStorage.setItem("statsPrefs", JSON.stringify(statsPrefs)); render(); };
   const loadWan = () => wanInfo(s.id).then((w) => { if (token !== routeToken) return; wan = w; render(); });
   loadWan();
+  const loadT = () => loadTags(s.id).then((x) => { if (token !== routeToken) return; T = x; render(); }, () => {});
+  loadT();
   await load(false).catch((e) => toast(e.message, "err"));
   every(10000, () => load(false), token);
   every(60000, loadWan, token);
+  every(60000, loadT, token);
 }
 
 function backendServerForm(s, backend, row, done) {

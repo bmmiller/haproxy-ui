@@ -76,8 +76,8 @@ const val = (v) => (v == null ? "" : String(v));
 async function tabSections(s, token, sub, quiet = false) {
   if (sub[0] && sub[0] !== "list") return sectionEditor(s, token, sub[0], sub[1] ? decodeURIComponent(sub[1]) : null);
   if (!quiet) $("#tab").innerHTML = `<div class="empty">Reading haproxy.cfg…</div>`;
-  let d;
-  try { d = await api(`/api/servers/${s.id}/sections`); } catch (e) { $("#tab").innerHTML = `<div class="card empty lvl-critical">${esc(e.message)}</div>`; return; }
+  let d, T;
+  try { [d, T] = await Promise.all([api(`/api/servers/${s.id}/sections`), loadTags(s.id).catch(() => NO_TAGS)]); } catch (e) { $("#tab").innerHTML = `<div class="card empty lvl-critical">${esc(e.message)}</div>`; return; }
   if (token !== routeToken) return;
   const base = `#/server/${s.id}/sections`;
   const used = (b) => [...d.frontends.filter((f) => f.default_backend === b || f.action.some((a) => a.type === "use_backend" && a.params === b)).map((f) => f.name),
@@ -97,48 +97,60 @@ async function tabSections(s, token, sub, quiet = false) {
     if (dflt) lines.push(`<div class="route">${beLink(dflt)} <span class="muted">(default)</span></div>`);
     return lines.join("") || `<span class="muted">–</span>`;
   };
-  const grip = `<td><button type="button" class="grip" title="Drag (or focus and use ↑ ↓) to reorder">⠿</button></td>`;
+  const canOrder = !tagView.group && !tagView.filter.length;
+  const grip = canOrder ? `<td><button type="button" class="grip" title="Drag (or focus and use ↑ ↓) to reorder">⠿</button></td>` : `<td></td>`;
   const orderBar = (kind) => `<div class="row order-bar hidden" data-order="${kind}" style="justify-content:flex-end;gap:8px;margin-top:8px">
       <span class="muted">New order not saved.</span><button class="btn small" data-order-undo>Undo</button><button class="btn small primary" data-order-save>Save order…</button></div>`;
-  const feRows = d.frontends.map((f) => {
+  const feHtml = (f) => {
     const shared = d.shared.filter((x) => x.primary === f.name);
-    return `<tbody data-name="${esc(f.name)}"><tr>${grip}<td><a href="${base}/frontend/${encodeURIComponent(f.name)}"><b>${esc(f.name)}</b></a>${f.description ? `<div class="muted">${esc(f.description)}</div>` : ""}</td>
+    return `<tbody data-name="${esc(f.name)}"><tr>${grip}<td><a href="${base}/frontend/${encodeURIComponent(f.name)}"><b>${esc(f.name)}</b></a>${tagChips(T, `frontend/${f.name}`)}${f.description ? `<div class="muted">${esc(f.description)}</div>` : ""}</td>
       <td>${status(f)}</td><td>${binds(f)}</td><td>${esc(f.mode || "–")}</td>
       <td>${routes(f, f.default_backend)}</td>
-      <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/shared?primary=${encodeURIComponent(f.name)}">+ Shared</a>
+      <td class="num" style="white-space:nowrap"><button type="button" class="btn small icon-only" data-tags="frontend" data-tname="${esc(f.name)}" title="Tags">${ic("tag")}</button><a class="btn small" href="${base}/shared?primary=${encodeURIComponent(f.name)}">+ Shared</a>
         <a class="btn small" href="${base}/frontend?copy=${encodeURIComponent(f.name)}" title="New frontend with the same settings">Copy</a>
         <a class="btn small" href="${base}/frontend/${encodeURIComponent(f.name)}">Edit</a></td></tr>`
-      + shared.map((x) => `<tr class="sub"><td></td><td>↳ <a href="${base}/shared/${encodeURIComponent(x.name)}">${esc(x.name)}</a>
+      + shared.map((x) => `<tr class="sub"><td></td><td>↳ <a href="${base}/shared/${encodeURIComponent(x.name)}">${esc(x.name)}</a>${tagChips(T, `shared/${x.name}`)}
           <span class="badge">shared</span>${x.description ? `<div class="muted">${esc(x.description)}</div>` : ""}</td>
         <td></td><td class="muted">uses ${esc(f.name)}</td><td></td>
         <td>${routes(x)}</td>
-        <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/shared?copy=${encodeURIComponent(x.name)}" title="New shared frontend with the same settings">Copy</a>
+        <td class="num" style="white-space:nowrap"><button type="button" class="btn small icon-only" data-tags="shared" data-tname="${esc(x.name)}" title="Tags">${ic("tag")}</button><a class="btn small" href="${base}/shared?copy=${encodeURIComponent(x.name)}" title="New shared frontend with the same settings">Copy</a>
           <a class="btn small" href="${base}/shared/${encodeURIComponent(x.name)}">Edit</a></td></tr>`).join("") + `</tbody>`;
-  }).join("");
-  const beRows = d.backends.map((b) => {
+  };
+  const beHtml = (b) => {
     const chk = b.httpchk != null ? `HTTP ${b.httpchk || ""}` : b.ssl_hello_chk ? "SSL hello" : b.server.some((x) => x.check) ? "Basic (TCP)" : "none";
     const u = used(b.name);
-    return `<tbody data-name="${esc(b.name)}"><tr>${grip}<td><a href="${base}/backend/${encodeURIComponent(b.name)}"><b>${esc(b.name)}</b></a>${b.description ? `<div class="muted">${esc(b.description)}</div>` : ""}</td>
+    return `<tbody data-name="${esc(b.name)}"><tr>${grip}<td><a href="${base}/backend/${encodeURIComponent(b.name)}"><b>${esc(b.name)}</b></a>${tagChips(T, `backend/${b.name}`)}${b.description ? `<div class="muted">${esc(b.description)}</div>` : ""}</td>
       <td>${status(b)}</td>
       <td>${b.server.map((x) => `<div class="mono">${esc(x.name)} ${esc(x.address + (x.port ? ":" + x.port : ""))}${x.mode !== "active" ? ` <span class="badge MAINT">${esc(x.mode)}</span>` : ""}${x.ssl ? ` <span class="badge">SSL</span>` : ""}</div>`).join("") || `<span class="muted">no servers</span>`}</td>
       <td>${esc((b.balance || "–").split(" ")[0])}</td><td>${esc(chk)}</td>
       <td class="mono">${u.length ? esc(u.join(", ")) : `<span class="muted">unused</span>`}</td>
-      <td class="num" style="white-space:nowrap"><a class="btn small" href="${base}/backend?copy=${encodeURIComponent(b.name)}" title="New backend with the same settings">Copy</a>
+      <td class="num" style="white-space:nowrap"><button type="button" class="btn small icon-only" data-tags="backend" data-tname="${esc(b.name)}" title="Tags">${ic("tag")}</button><a class="btn small" href="${base}/backend?copy=${encodeURIComponent(b.name)}" title="New backend with the same settings">Copy</a>
         <a class="btn small" href="${base}/backend/${encodeURIComponent(b.name)}">Edit</a></td></tr></tbody>`;
-  }).join("");
-  $("#tab").innerHTML = `<div id="sec-stale"></div>
+  };
+  // A frontend matches a tag if it or one of its shared frontends has it.
+  const feItems = d.frontends.map((f) => ({ keys: [`frontend/${f.name}`, ...d.shared.filter((x) => x.primary === f.name).map((x) => `shared/${x.name}`)], html: feHtml(f) }))
+    .filter((i) => tagMatch(T, i.keys));
+  const beItems = d.backends.map((b) => ({ keys: [`backend/${b.name}`], html: beHtml(b) })).filter((i) => tagMatch(T, i.keys));
+  const feRows = groupedRows(T, feItems, 7), beRows = groupedRows(T, beItems, 8);
+  const noOrder = canOrder ? "" : `<p class="hint">Drag to reorder is off while the list is filtered or grouped by tag.</p>`;
+  $("#tab").innerHTML = `<div id="sec-stale"></div><div id="sec-tags"></div>
     <div class="card table-wrap"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">Frontends</h2>
         <div class="row"><a class="btn small" href="${base}/shared">+ Add shared frontend</a><a class="btn small primary" href="${base}/frontend">+ Add frontend</a></div></div>
-      ${d.frontends.length ? `<table id="fe-list"><thead><tr><th style="width:28px"></th><th>Name</th><th>Status</th><th>Listening on</th><th>Mode</th><th>Backends</th><th></th></tr></thead>${feRows}</table>${orderBar("frontend")}`
+      ${d.frontends.length ? `<table id="fe-list"><thead><tr><th style="width:28px"></th><th>Name</th><th>Status</th><th>Listening on</th><th>Mode</th><th>Backends</th><th></th></tr></thead>${feRows}</table>${orderBar("frontend")}${noOrder}`
         : `<div class="empty">No frontends.</div>`}
       <p class="hint">A <b>shared frontend</b> adds a site to another frontend's IP:port, like pfSense: its ACLs and actions are merged into the primary frontend.</p></div>
     <div class="card table-wrap" style="margin-top:16px"><div class="row" style="justify-content:space-between;margin-bottom:6px"><h2 style="margin:0">Backends</h2>
         <a class="btn small primary" href="${base}/backend">+ Add backend</a></div>
-      ${d.backends.length ? `<table id="be-list"><thead><tr><th style="width:28px"></th><th>Name</th><th>Status</th><th>Servers</th><th>Balance</th><th>Health check</th><th>Used by</th><th></th></tr></thead>${beRows}</table>${orderBar("backend")}`
+      ${d.backends.length ? `<table id="be-list"><thead><tr><th style="width:28px"></th><th>Name</th><th>Status</th><th>Servers</th><th>Balance</th><th>Health check</th><th>Used by</th><th></th></tr></thead>${beRows}</table>${orderBar("backend")}${noOrder}`
         : `<div class="empty">No backends.</div>`}</div>
     ${d.listens.length ? `<p class="hint">${d.listens.length} <span class="mono">listen</span> section${d.listens.length > 1 ? "s" : ""} (${esc(d.listens.join(", "))}): edit those on the Config tab.</p>` : ""}`;
-  sortable($("#fe-list"), "frontend", s, d.frontends.map((f) => f.name));
-  sortable($("#be-list"), "backend", s, d.backends.map((b) => b.name));
+  if (canOrder) {
+    sortable($("#fe-list"), "frontend", s, d.frontends.map((f) => f.name));
+    sortable($("#be-list"), "backend", s, d.backends.map((b) => b.name));
+  }
+  const redraw = () => { const y = scrollY; tabSections(s, token, sub, true).then(() => scrollTo(0, y)); };
+  tagBar($("#sec-tags"), T, redraw);
+  $$("[data-tags]").forEach((b) => b.onclick = () => tagPicker(s, b.dataset.tags, b.dataset.tname, T, redraw));
   wanInfo(s.id).then((wan) => {
     if (token !== routeToken) return;
     let n = 0;
@@ -687,6 +699,11 @@ async function sectionEditor(s, token, kind, name) {
     if (r.change) showChange(r.change);
     if (r.ok) {
       const newName = model().name;
+      const moveTags = (k, from, to) => api(`/api/servers/${s.id}/tags/rename`, { method: "POST", body: { kind: k, from, to } }).catch(() => {});
+      if (p.deleted) {
+        await moveTags(kind, name, "");
+        if (kind === "frontend") for (const x of orig.shared || []) await moveTags("shared", x, "");
+      } else if (name && newName !== name) await moveTags(kind, name, newName);
       location.hash = p.deleted ? base : `${base}/${kind}/${encodeURIComponent(newName)}`;
       if (!p.deleted && newName === name) route();
     }

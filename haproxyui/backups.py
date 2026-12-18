@@ -249,7 +249,9 @@ def _run(trigger, user):
                     "servers": db.query("SELECT * FROM servers ORDER BY id"),
                     "certificates": [{k: v for k, v in r.items() if k != "last_log"}
                                      for r in db.query("SELECT * FROM certificates ORDER BY id")],
-                    "settings": {k: v for k, v in db.get_settings().items() if not k.startswith("_")}}
+                    "settings": {k: v for k, v in db.get_settings().items() if not k.startswith("_")},
+                    "tags": db.query("SELECT * FROM tags ORDER BY id"),
+                    "section_tags": db.query("SELECT * FROM section_tags ORDER BY server_id, kind, name, tag_id")}
             _add_bytes(out, "haproxyui/database.json", json.dumps(dump, indent=2, default=str).encode())
             if os.path.isdir(certs.LE_DIR):
                 skip = lambda ti: None if re.search(r"(^|/)(cloudflare-[^/]*\.ini|work|logs)(/|$)", ti.name) else ti

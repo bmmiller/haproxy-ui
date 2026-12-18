@@ -130,6 +130,20 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT PRIMARY KEY,
     pw_hash TEXT NOT NULL
 );
+
+-- Tags for grouping frontends / backends in the UI. Kept here, not in haproxy.cfg.
+CREATE TABLE IF NOT EXISTS tags (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    color TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS section_tags (
+    server_id BIGINT NOT NULL,
+    kind TEXT NOT NULL,                      -- frontend | shared | backend
+    name TEXT NOT NULL,                      -- the section's name in haproxy.cfg
+    tag_id BIGINT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (server_id, kind, name, tag_id)
+);
 """
 
 # Columns added after a table first shipped (CREATE TABLE IF NOT EXISTS won't add them to an existing table).

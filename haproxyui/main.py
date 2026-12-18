@@ -305,6 +305,7 @@ def delete_server(server_id: int, user=Depends(require_user)):
         c.execute("DELETE FROM metrics WHERE server_id=?", (server_id,))
         c.execute("DELETE FROM backend_state WHERE server_id=?", (server_id,))
         c.execute("DELETE FROM config_changes WHERE server_id=?", (server_id,))
+        c.execute("DELETE FROM section_tags WHERE server_id=?", (server_id,))
     services.LATEST.pop(server_id, None)
     db.log_event(None, "system", "info", f"Server '{s['name']}' removed by {user}")
     return {"ok": True}
@@ -1211,6 +1212,93 @@ async def restore_backup(name: str, request: Request, user=Depends(require_user)
 async def test_alert(user=Depends(require_user)):
     res = await run_in_threadpool(alerts.send, "info", "Test alert", f"Test alert sent by {user} from HAProxyUI.")
     return {"results": [{"channel": c, "ok": ok, "detail": d} for c, ok, d in res]}
+
+
+# ------------------------------------------------------------------ tags ----
+# Colored labels for grouping frontends, shared frontends and backends. Defined once for all servers;
+# assigned per server and section name. Stored in HAProxyUI's database, never in haproxy.cfg.
+
+TAG_KINDS = ("frontend", "shared", "backend")
+TAG_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _tag_body(body):
+    name = str(body.get("name") or "").strip()
+    color = str(body.get("color") or "").strip()
+    if not name or len(name) > 40:
+        raise HTTPException(400, "A tag needs a name (up to 40 characters)")
+    if not TAG_COLOR.match(color):
+        raise HTTPException(400, "Pick a color")
+    return name, color.lower()
+
+
+@app.get("/api/tags")
+def list_tags(user=Depends(require_user)):
+    return db.query("SELECT id, name, color FROM tags ORDER BY lower(name)")
+
+
+@app.post("/api/tags")
+async def create_tag(request: Request, user=Depends(require_user)):
+    name, color = _tag_body(await request.json())
+    if db.one("SELECT 1 FROM tags WHERE lower(name)=lower(?)", (name,)):
+        raise HTTPException(400, f"There is already a tag called {name}")
+    return {"id": db.insert("tags", {"name": name, "color": color}), "name": name, "color": color}
+
+
+@app.put("/api/tags/{tag_id}")
+async def update_tag(tag_id: int, request: Request, user=Depends(require_user)):
+    name, color = _tag_body(await request.json())
+    if db.one("SELECT 1 FROM tags WHERE lower(name)=lower(?) AND id<>?", (name, tag_id)):
+        raise HTTPException(400, f"There is already a tag called {name}")
+    db.execute("UPDATE tags SET name=?, color=? WHERE id=?", (name, color, tag_id))
+    return {"ok": True}
+
+
+@app.delete("/api/tags/{tag_id}")
+def delete_tag(tag_id: int, user=Depends(require_user)):
+    db.execute("DELETE FROM tags WHERE id=?", (tag_id,))   # assignments go with it (ON DELETE CASCADE)
+    return {"ok": True}
+
+
+@app.get("/api/servers/{server_id}/tags")
+def server_tags(server_id: int, user=Depends(require_user)):
+    """{"frontend/web": [tag ids], "backend/app": [...], ...} for this server."""
+    out = {}
+    for r in db.query("SELECT kind, name, tag_id FROM section_tags WHERE server_id=? ORDER BY tag_id", (server_id,)):
+        out.setdefault(f"{r['kind']}/{r['name']}", []).append(r["tag_id"])
+    return out
+
+
+@app.put("/api/servers/{server_id}/tags")
+async def set_section_tags(server_id: int, request: Request, user=Depends(require_user)):
+    """Replace one section's tags: {kind, name, tags: [ids]}."""
+    _get_server(server_id)
+    body = await request.json()
+    kind, name, ids = body.get("kind"), str(body.get("name") or ""), body.get("tags") or []
+    if kind not in TAG_KINDS or not name or not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+        raise HTTPException(400, "kind, name and tags are needed")
+    with db.tx() as c:
+        c.execute("DELETE FROM section_tags WHERE server_id=? AND kind=? AND name=?", (server_id, kind, name))
+        for i in dict.fromkeys(ids):
+            c.execute("INSERT INTO section_tags(server_id, kind, name, tag_id) SELECT ?, ?, ?, id FROM tags WHERE id=?",
+                      (server_id, kind, name, i))
+    return {"ok": True}
+
+
+@app.post("/api/servers/{server_id}/tags/rename")
+async def rename_section_tags(server_id: int, request: Request, user=Depends(require_user)):
+    """A section was renamed ({kind, from, to}) or deleted (to empty): its tags follow it or go."""
+    body = await request.json()
+    kind, old, new = body.get("kind"), str(body.get("from") or ""), str(body.get("to") or "")
+    if kind not in TAG_KINDS or not old:
+        raise HTTPException(400, "kind and from are needed")
+    with db.tx() as c:
+        if new and new != old:
+            c.execute("DELETE FROM section_tags WHERE server_id=? AND kind=? AND name=?", (server_id, kind, new))
+            c.execute("UPDATE section_tags SET name=? WHERE server_id=? AND kind=? AND name=?", (new, server_id, kind, old))
+        elif not new:
+            c.execute("DELETE FROM section_tags WHERE server_id=? AND kind=? AND name=?", (server_id, kind, old))
+    return {"ok": True}
 
 
 @app.get("/api/services")
