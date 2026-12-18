@@ -738,7 +738,7 @@ function cfgHighlight(text) {
 
 async function tabConfig(s, token) {
   const st = tabConfig.state ||= {};
-  if (st.server !== s.id) Object.assign(st, { server: s.id, mode: "view", draft: null });
+  if (st.server !== s.id) Object.assign(st, { server: s.id, mode: "view", draft: null, origin: null });
   $("#tab").innerHTML = `<div class="grid cfg-grid">
     <div>
       <div class="row" style="justify-content:space-between;margin-bottom:10px">
@@ -746,6 +746,7 @@ async function tabConfig(s, token) {
         <div class="row"><span id="dirty" class="pill hidden"><span class="dot amber"></span>unsaved edits</span>
           <span class="muted mono" id="cfg-meta"></span><button class="btn small" id="cfg-copy" title="Copy the whole haproxy.cfg as it is on the server">Copy</button>
           <button class="btn small" id="cfg-refresh">Refresh</button></div></div>
+      <div id="cfg-origin"></div>
       <div id="cfg-stale"></div>
       <div id="cfg-view" class="cfg-view">Loading…</div>
       <div id="cfg-edit" class="hidden"><textarea id="cfg" class="code" spellcheck="false"></textarea>
@@ -770,8 +771,9 @@ async function tabConfig(s, token) {
   const setDirty = () => {
     const v = $("#cfg").value;
     if (v === current) { st.draft = null; st.base = sha; } else { if (st.draft == null) st.base = sha; st.draft = v; }
-    $("#dirty").classList.toggle("hidden", st.draft == null);
+    $("#dirty").classList.toggle("hidden", st.draft == null && !st.origin);
     showStale();
+    refreshOrigin();
   };
   const showStale = () => {
     const stale = st.draft != null && st.base && st.base !== sha;
@@ -780,15 +782,45 @@ async function tabConfig(s, token) {
       `<button class="btn small" id="st-review">Review</button><button class="btn small primary" id="st-latest">Load latest (drop my edits)</button>
        <button class="btn small ghost" id="st-keep" title="Save will replace the file with your text, undoing the other change">Keep my edits</button>`) : "";
     if (!stale) return;
-    $("#st-latest").onclick = () => { st.draft = null; $("#cfg").value = current; setDirty(); };
+    $("#st-latest").onclick = () => { st.draft = null; st.origin = null; $("#cfg").value = current; setDirty(); };
     $("#st-keep").onclick = () => { st.base = sha; showStale(); toast("Your edits are based on the latest file now. Review before saving: it will undo the other change."); };
     $("#st-review").onclick = () => $("#review").click();
+  };
+  // st.origin: set while the editor holds a backup copy instead of the live file. Shown as a warning banner
+  // (in both views) until it is saved, discarded or replaced by the latest file.
+  let originDiff = null, originTimer = null;
+  const showOrigin = () => {
+    const o = st.origin;
+    $("#cfg").classList.toggle("from-backup", !!o);
+    $("#dirty").innerHTML = o ? `<span class="dot amber"></span>backup copy, not live` : `<span class="dot amber"></span>unsaved edits`;
+    if (!o) { $("#cfg-origin").innerHTML = ""; return; }
+    const diffTxt = !originDiff ? "Comparing with the live file…"
+      : originDiff.diff ? `It differs from the live config on ${esc(s.name)} by <span class="d-add-t">+${originDiff.added}</span> <span class="d-del-t">−${originDiff.removed}</span> lines.`
+      : `It is identical to the live config on ${esc(s.name)}.`;
+    $("#cfg-origin").innerHTML = `<div class="card backup-banner"><div class="bb-icon">⚠</div>
+      <div class="bb-text"><b>You are looking at a backup, not the live config.</b>
+        <div>The editor holds haproxy.cfg from <span class="mono">${esc(o.what)}</span>${o.ts ? ` (${esc(fmtTime(o.ts))}, ${ago(o.ts)})` : ""}.
+          ${diffTxt} HAProxy keeps running the live config: nothing changes unless you save this.
+          ${st.mode === "view" ? `<br><b>Current config</b> below shows the <b>live</b> file; switch to <b>Edit</b> to see the backup.` : ""}</div></div>
+      <div class="row bb-actions"><button class="btn small" id="bb-compare">Compare with live</button>
+        <button class="btn small primary" id="bb-live">Back to live config</button></div></div>`;
+    $("#bb-compare").onclick = () => $("#review").click();
+    $("#bb-live").onclick = () => { st.origin = null; st.draft = null; $("#cfg").value = current; setDirty(); setMode("view"); };
+  };
+  const refreshOrigin = () => {
+    clearTimeout(originTimer);
+    if (!st.origin) return showOrigin();
+    originTimer = setTimeout(async () => {
+      try { originDiff = await review(); } catch { originDiff = null; }
+      if (token === routeToken) showOrigin();
+    }, 400);
   };
   const setMode = (m) => {
     st.mode = m;
     $$("[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === m));
     $("#cfg-view").classList.toggle("hidden", m !== "view"); $("#cfg-edit").classList.toggle("hidden", m !== "edit");
     if (m === "edit") $("#cfg").focus();
+    showOrigin();
   };
   const loadCfg = async (keepDraft = true) => {
     try {
@@ -818,8 +850,8 @@ async function tabConfig(s, token) {
     $$("[data-bak]").forEach((a) => a.onclick = async (e) => {
       e.preventDefault();
       $("#cfg").value = (await api(`/api/servers/${s.id}/config/backup?path=${encodeURIComponent(a.dataset.bak)}`)).content;
+      st.origin = { what: a.dataset.bak.split("/").pop(), ts: null };
       setDirty(); setMode("edit");
-      toast("Backup loaded into the editor. Save to restore it.");
     });
   };
   const review = async () => (await api(`/api/servers/${s.id}/config/diff`, { method: "POST", body: { content: $("#cfg").value } }));
@@ -831,7 +863,7 @@ async function tabConfig(s, token) {
       ${((x.stdout || "") + (x.stderr || "")).trim() ? `<pre class="out">${esc(((x.stdout || "") + "\n" + (x.stderr || "")).trim())}</pre>` : ""}</div>`).join("");
     toast(r.ok ? (mode === "validate" ? "Configuration is valid" : "Configuration applied") : "Failed: see the details below", r.ok ? "ok" : "err");
     if (mode !== "validate" && r.change) {
-      if (r.ok) { st.draft = null; await loadCfg(false); setMode("view"); }
+      if (r.ok) { st.draft = null; st.origin = null; await loadCfg(false); setMode("view"); }
       showChange(r.change);
       loadChanges(); loadBackups();
     }
@@ -843,7 +875,7 @@ async function tabConfig(s, token) {
   });
   $("#cfg-refresh").onclick = () => { loadCfg(); loadChanges(); };
   $("#cfg-copy").onclick = () => copyOrShow(current, `haproxy.cfg (${current.replace(/\n$/, "").split("\n").length} lines)`);
-  $("#discard").onclick = () => { st.draft = null; $("#cfg").value = current; setDirty(); };
+  $("#discard").onclick = () => { st.draft = null; st.origin = null; $("#cfg").value = current; setDirty(); };
   $("#review").onclick = (e) => busy(e.target, async () => {
     const d = await review();
     openModal(`<h2>Your edits</h2><p class="muted" style="margin-top:0">Compared with the file on the server: <span class="d-add-t">+${d.added}</span> <span class="d-del-t">−${d.removed}</span> lines.</p>
@@ -1101,7 +1133,7 @@ async function pageBackups(_, token) {
             <td>${b.trigger === "manual" ? `manual${b.user ? ` · ${esc(b.user)}` : ""}` : b.trigger === "pre-restore" ? `before a restore${b.user ? ` · ${esc(b.user)}` : ""}` : "scheduled"}</td>
             <td>${b.error ? `<span class="lvl-critical">${esc(b.error)}</span>` : (b.servers || []).map((x) => `<div><span class="${x.ok ? "ok-mark" : "lvl-critical"}">${x.ok ? "✓" : "✗"}</span> ${esc(x.name)}
               <span class="muted">${x.ok ? `${x.files} files` : esc(x.error || "")}</span>
-              ${x.ok ? ` · <a href="#" data-open="${esc(b.name)}" data-srv="${esc(x.name)}" data-id="${x.id}" title="Load this haproxy.cfg into the Config editor; nothing is saved until you save it there">open haproxy.cfg</a>
+              ${x.ok ? ` · <a href="#" data-open="${esc(b.name)}" data-srv="${esc(x.name)}" data-id="${x.id}" data-ts="${b.ts}" title="Load this haproxy.cfg into the Config editor; nothing is saved until you save it there">open haproxy.cfg</a>
                 · <a href="#" data-restore="${esc(b.name)}" data-srv="${esc(x.name)}" title="Put this server's config folder back the way it was in this backup, then reload">restore…</a>` : ""}</div>`).join("")}</td>
             <td>${b.changes == null ? `<span class="muted">${b.previous ? "–" : "first backup"}</span>` : b.changes === 0 ? `<span class="muted">no changes</span>`
               : `<button class="btn small" data-changes="${esc(b.name)}" title="Compare with the backup before it">${b.changes} file${b.changes === 1 ? "" : "s"} changed</button>`}</td>
@@ -1128,9 +1160,9 @@ async function pageBackups(_, token) {
       e.preventDefault();
       try {
         const r = await api(`/api/backups/${encodeURIComponent(a.dataset.open)}/config?server=${encodeURIComponent(a.dataset.srv)}`);
-        tabConfig.state = { server: +a.dataset.id, mode: "edit", draft: r.content };
+        tabConfig.state = { server: +a.dataset.id, mode: "edit", draft: r.content,
+          origin: { what: `backup ${a.dataset.open}`, ts: +a.dataset.ts || null } };
         location.hash = `#/server/${a.dataset.id}/config`;
-        toast("Backup loaded into the Config editor. Review it, then save to restore it.");
       } catch (err) { toast(err.message, "err"); }
     });
   };
