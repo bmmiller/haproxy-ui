@@ -57,9 +57,89 @@ $("#login-form").addEventListener("submit", async (e) => {
 
 $("#logout").addEventListener("click", async () => { await api("/api/logout", { method: "POST" }); showLogin(); });
 
+// ---- Theme: Light / Dark / Auto (index.html applies it before first paint; this keeps it in step).
+const themeMQ = matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  const pick = localStorage.getItem("theme") || "dark";
+  const dark = pick === "auto" ? themeMQ.matches : pick !== "light";
+  const was = document.documentElement.dataset.theme;
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  $$("[data-theme-pick]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themePick === pick)));
+  // Charts are SVG drawn with the theme's colors: redraw the page if the theme actually changed.
+  if (was && was !== document.documentElement.dataset.theme && $("#view svg.chart")) route();
+}
+$$("[data-theme-pick]").forEach((b) => b.addEventListener("click", () => { localStorage.setItem("theme", b.dataset.themePick); applyTheme(); }));
+themeMQ.addEventListener("change", applyTheme);
+applyTheme();
+
+// ---- Icons (stroke icons, 24px grid, drawn in currentColor). ic("name") gives the <svg>.
+const ICON_PATHS = {
+  dashboard: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+  server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  layers: '<path d="M12 2 2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>',
+  chart: '<path d="M3 3v18h18"/><path d="m7 14 4-4 4 4 5-6"/>',
+  network: '<rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4M5 16v-2h14v2"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  reload: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  restart: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>',
+  play: '<path d="M6 4l14 8-14 8z"/>',
+  stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
+  palette: '<circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2a10 10 0 0 0 0 20c1 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7H17a5 5 0 0 0 5-5C22 6 17.5 2 12 2z"/>',
+};
+function ic(name) {
+  return `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`;
+}
+$$("[data-icon]").forEach((el) => el.insertAdjacentHTML("afterbegin", ic(el.dataset.icon)));
+
+// ---- Your account (the gear by your name): appearance + password. App-wide settings stay on Settings.
+function accountModal() {
+  const name = $("#whoami").textContent, av = avatarFor(name);
+  openModal(`<div class="account-head"><span class="avatar" style="background:${av.color}">${esc(av.initials)}</span>
+      <div><h2 style="margin:0">${esc(name)}</h2><div class="muted">Administrator</div></div></div>
+    <div class="account-sec"><h3>${ic("palette")}Appearance</h3>
+      <div class="theme-switch" id="acc-theme" role="group" aria-label="Theme">${$(".sidebar-foot .theme-switch").innerHTML}</div>
+      <div class="hint" style="margin-top:6px">Kept in this browser. Auto follows your system's light or dark setting.</div></div>
+    <div class="account-sec"><h3>${ic("key")}Change password</h3><div class="form-grid">
+      <label>Current password<input type="password" id="pw-cur" autocomplete="current-password"></label>
+      <label>New password (8+ characters)<input type="password" id="pw-new" autocomplete="new-password"></label>
+      <label>Confirm new password<input type="password" id="pw-new2" autocomplete="new-password"></label>
+      <div class="full"><button type="button" class="btn primary" id="pw-save">${ic("key")}Change password</button></div></div></div>
+    <div class="modal-actions"><button class="btn" id="acc-close">Close</button></div>`);
+  const sync = () => $$("#acc-theme [data-theme-pick]").forEach((b) =>
+    b.setAttribute("aria-pressed", String(b.dataset.themePick === (localStorage.getItem("theme") || "dark"))));
+  $$("#acc-theme [data-theme-pick]").forEach((b) => b.onclick = () => { localStorage.setItem("theme", b.dataset.themePick); applyTheme(); sync(); });
+  sync();
+  $("#acc-close").onclick = closeModal;
+  $("#pw-save").onclick = (e) => {
+    if ($("#pw-new").value !== $("#pw-new2").value) return toast("The new passwords don't match", "err");
+    busy(e.target, async () => {
+      await api("/api/password", { method: "POST", body: { current: $("#pw-cur").value, new: $("#pw-new").value } });
+      toast("Password changed", "ok"); closeModal();
+    });
+  };
+}
+$("#account-btn").addEventListener("click", (e) => { e.preventDefault(); accountModal(); });
+
+function avatarFor(name) {
+  const parts = String(name || "?").split(/[\s._@-]+/).filter(Boolean);
+  const initials = (parts.length > 1 ? parts[0][0] + parts[1][0] : String(name || "?").slice(0, 2)).toUpperCase();
+  let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return { initials, color: `hsl(${h} 62% 52%)` };
+}
+
 async function boot() {
   try {
-    const me = await api("/api/me"); $("#whoami").textContent = me.username;
+    const me = await api("/api/me"); $("#whoami").textContent = me.username; $("#whoami").title = me.username;
+    const av = avatarFor(me.username); $("#avatar").textContent = av.initials; $("#avatar").style.background = av.color;
     $("#version").textContent = me.version;
     $("#version").title = me.version === "dev" ? "Built from source" : "GitHub release " + me.version;
   } catch { return; }
@@ -290,12 +370,15 @@ async function pageServer(parts, token) {
   try { s = (await api("/api/servers")).find((x) => x.id == id); } catch (e) { return toast(e.message, "err"); }
   if (!s) { view.innerHTML = `<div class="empty">Server not found.</div>`; return; }
   const tabs = { stats: "Live stats", sections: "Frontends & backends", metrics: "Metrics", network: "Network", config: "Config", events: "Events" };
+  const tabIcons = { stats: "activity", sections: "layers", metrics: "chart", network: "network", config: "file", events: "list" };
   view.innerHTML = `<div class="page-head"><div><h1>${esc(s.name)}</h1>
       <div class="muted mono">${esc(s.docker_container ? "docker container " + s.docker_container : s.host === "local" ? "local " + s.service_name : s.ssh_user + "@" + s.host)} · ${esc(s.config_path)}</div></div>
     <div class="row"><span id="stats-links" class="row" style="gap:6px"></span><span id="svc-state" class="pill"><span class="dot"></span>checking…</span>
-      ${["reload", "restart", "start", "stop"].map((a) => `<button class="btn small ${a === "stop" ? "danger" : ""}" data-act="${a}">${a[0].toUpperCase() + a.slice(1)}</button>`).join("")}
-      <button class="btn small" id="edit">Edit</button></div></div>
-    <div class="tabs">${Object.entries(tabs).map(([k, v]) => `<a href="#/server/${id}/${k}" class="${k === tab ? "active" : ""}">${v}</a>`).join("")}</div>
+      ${[["reload", "reload", "Re-read haproxy.cfg without dropping connections"], ["restart", "restart", "Stop and start HAProxy (drops connections)"],
+         ["start", "play", "Start HAProxy"], ["stop", "stop", "Stop HAProxy"]].map(([a, i, t]) =>
+        `<button class="btn small ${a === "stop" ? "danger" : ""}" data-act="${a}" title="${t}">${ic(i)}${a[0].toUpperCase() + a.slice(1)}</button>`).join("")}
+      <button class="btn small" id="edit" title="Edit this server's connection settings">${ic("edit")}Edit</button></div></div>
+    <div class="tabs">${Object.entries(tabs).map(([k, v]) => `<a href="#/server/${id}/${k}" class="${k === tab ? "active" : ""}">${ic(tabIcons[k])}${v}</a>`).join("")}</div>
     <div id="tab"></div>`;
   $("#edit").onclick = () => serverForm(s);
   // Links to HAProxy's own stats page(s), found in haproxy.cfg (a frontend with stats enable / stats uri).
@@ -305,7 +388,7 @@ async function pageServer(parts, token) {
       const b = p.binds.find((x) => x.host) || p.binds[0];
       const host = b.host || (s.host && s.host !== "local" ? s.host : location.hostname);
       const url = `${b.ssl ? "https" : "http"}://${host.includes(":") ? `[${host}]` : host}:${b.port}${p.uri}`;
-      return `<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener" title="HAProxy's built-in stats page (frontend ${esc(p.proxy)}): ${esc(url)}">${r.pages.length > 1 ? esc(p.proxy) : "HAProxy stats"} ↗</a>`;
+      return `<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener" title="HAProxy's built-in stats page (frontend ${esc(p.proxy)}): ${esc(url)}">${ic("external")}${r.pages.length > 1 ? esc(p.proxy) : "HAProxy stats"}</a>`;
     });
     if (links.length && $("#stats-links")) $("#stats-links").innerHTML = links.join("");
   }, () => {});
@@ -598,7 +681,7 @@ function lineChart(t, series, fmt = fmtNum) {
   let g = "";
   for (let i = 0; i <= 3; i++) {
     const v = (max / 3) * i, yy = y(v);
-    g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="#263243"/><text x="${L - 6}" y="${yy + 3}" text-anchor="end">${esc(fmt(v))}</text>`;
+    g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" style="stroke:var(--grid)"/><text x="${L - 6}" y="${yy + 3}" text-anchor="end">${esc(fmt(v))}</text>`;
   }
   const span = t1 - t0;
   for (let i = 0; i <= 4; i++) {
@@ -1274,10 +1357,6 @@ async function pageSettings() {
     <div class="card"><h2>Prometheus / Grafana</h2>
       <p class="muted" style="margin-top:0">Scrape <span class="mono">${esc(location.origin)}/metrics</span> from Prometheus, then chart it in Grafana.</p>
       <div class="form-grid">${inp("prometheus_token", "Bearer token (optional)", { full: true, secret: true, hint: "If set, Prometheus must send <span class='mono'>Authorization: Bearer &lt;token&gt;</span>." })}</div></div>
-    <div class="card"><h2>Change password</h2><div class="form-grid">
-      <label>Current<input type="password" id="pw-cur" autocomplete="current-password"></label>
-      <label>New (8+ characters)<input type="password" id="pw-new" autocomplete="new-password"></label>
-      <div class="full"><button type="button" class="btn" id="pw-save">Change password</button></div></div></div>
   </form>`;
   $("#save").onclick = (e) => busy(e.target, async () => {
     const body = {};
@@ -1288,10 +1367,6 @@ async function pageSettings() {
     const r = await api("/api/alerts/test", { method: "POST" });
     toast(r.results.length ? r.results.map((x) => `${x.channel}: ${x.ok ? "sent" : "failed — " + x.detail}`).join("\n") : "No alert channels configured (save settings first)",
       r.results.length && r.results.every((x) => x.ok) ? "ok" : "err");
-  });
-  $("#pw-save").onclick = (e) => busy(e.target, async () => {
-    await api("/api/password", { method: "POST", body: { current: $("#pw-cur").value, new: $("#pw-new").value } });
-    toast("Password changed", "ok"); $("#pw-cur").value = $("#pw-new").value = "";
   });
 }
 
