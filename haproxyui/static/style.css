@@ -32,6 +32,7 @@ nav a.active { background: var(--panel2); color: var(--text); font-weight: 600; 
 .side-section { margin: 18px 10px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 .svc-list { display: flex; flex-direction: column; gap: 4px; padding: 0 10px; font-size: 13px; }
 .svc-list div { display: flex; align-items: center; gap: 8px; }
+.svc-list div.svc-off { color: var(--muted); } .svc-list div.svc-off .muted { margin-left: auto; font-size: 11px; }
 .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
 
 main { padding: 26px 30px 60px; min-width: 0; }
@@ -45,7 +46,7 @@ h2 { font-size: 15px; margin: 0 0 12px; }
 .grid { display: grid; gap: 16px; }
 .grid.cards { grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); }
 .grid.charts { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); }
-.grid.two { grid-template-columns: 1fr 1fr; }
+.grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }   /* minmax: content can't widen a column */
 @media (max-width: 900px) { .grid.two { grid-template-columns: 1fr; } #app { grid-template-columns: 1fr; } .sidebar { position: static; height: auto; } }
 
 .server-card { cursor: pointer; transition: border-color .15s; }

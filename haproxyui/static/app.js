@@ -154,9 +154,9 @@ async function refreshServices() {
     const st = await api("/api/services");
     const names = { metrics: "Metrics collector", checker: "Backend checker", autostart: "Auto start", acme: "Cert renewal" };
     $("#svc-list").innerHTML = Object.entries(names).map(([k, label]) => {
-      const s = st[k]; const cls = !s.enabled ? "" : s.last_error ? "red" : s.last_run ? "green" : "amber";
-      const title = !s.enabled ? "disabled" : s.last_error ? s.last_error : s.last_run ? `last run ${ago(s.last_run)} (${s.last_duration}s)` : "starting";
-      return `<div title="${esc(title)}"><span class="dot ${cls}"></span>${label}</div>`;
+      const s = st[k]; const cls = !s.enabled ? "red" : s.last_error ? "red" : s.last_run ? "green" : "amber";
+      const title = !s.enabled ? "Turned off in Settings" : s.last_error ? s.last_error : s.last_run ? `last run ${ago(s.last_run)} (${s.last_duration}s)` : "starting";
+      return `<div title="${esc(title)}"${s.enabled ? "" : ` class="svc-off"`}><span class="dot ${cls}"></span>${label}${s.enabled ? "" : `<span class="muted">off</span>`}</div>`;
     }).join("");
   } catch { /* ignore */ }
 }

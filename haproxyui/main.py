@@ -1215,7 +1215,9 @@ async def test_alert(user=Depends(require_user)):
 
 @app.get("/api/services")
 def service_state(user=Depends(require_user)):
-    return services.STATE
+    # "enabled" comes from the setting itself: a service's loop only notices a change when it next wakes,
+    # which for certificate renewal can be an hour away.
+    return {k: {**v, "enabled": db.setting(f"svc_{k}", str) != "0"} for k, v in services.STATE.items()}
 
 
 # ------------------------------------------------------------ prometheus ----
