@@ -7,7 +7,7 @@ import socket
 
 import httpx
 
-from . import remote
+from . import remote, secretstore
 
 INT_FIELDS = ["scur", "smax", "stot", "rate", "req_rate", "bin", "bout",
               "hrsp_2xx", "hrsp_4xx", "hrsp_5xx", "econ", "eresp", "rtime", "qcur",
@@ -98,7 +98,7 @@ def fetch_stats(server, timeout=8.0):
         url = url.rstrip("/") + ";csv"
     auth = None
     if server.get("stats_user"):
-        auth = (server["stats_user"], server.get("stats_password") or "")
+        auth = (server["stats_user"], secretstore.decrypt(server.get("stats_password") or ""))
     try:
         r = httpx.get(url, auth=auth, timeout=timeout, verify=False)
     except httpx.HTTPError as e:
@@ -133,7 +133,7 @@ def fetch_version(server, timeout=8.0):
             return v | {"source": "runtime API"}
         errors.append("show info: " + ((res.err or res.out).strip()[:120] or "no version in output"))
     elif url:
-        auth = (server["stats_user"], server.get("stats_password") or "") if server.get("stats_user") else None
+        auth = (server["stats_user"], secretstore.decrypt(server.get("stats_password") or "")) if server.get("stats_user") else None
         try:
             r = httpx.get(re.sub(r";csv.*$", "", url), auth=auth, timeout=timeout, verify=False)
             v = parse_version(r.text) if r.status_code == 200 else None

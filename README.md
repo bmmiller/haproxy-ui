@@ -18,7 +18,7 @@ other machines over SSH (systemd).
 | **State survives reloads** | Drain / maint / weight / address changes are saved to HAProxy's `server-state-file` before every reload, restart or stop |
 | **Alerts** | Slack, Telegram, any JSON webhook (ntfy, n8n, …), email |
 | **Backups** | Scheduled (every few hours, daily or weekly, in your time zone) and on-demand `.tar.gz` backups of each server's HAProxy config folder and HAProxyUI's own data, with retention. See what changed since the previous backup, and restore a server to a backup (validated, then reloaded) |
-| **Encrypted secrets** | The Cloudflare token, EAB key, Telegram token, SMTP password and Prometheus token are encrypted in the database with a key kept outside it |
+| **Encrypted secrets** | The Cloudflare token, EAB key, Telegram token, SMTP password, Prometheus token and servers' SSH and stats passwords are encrypted in the database with a key kept outside it |
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
@@ -407,7 +407,8 @@ haproxy image has no time zone data) and PostgreSQL. The Backups page can set a 
 
 ## Stored secrets
 
-The Cloudflare API token, ACME EAB HMAC key, Telegram bot token, SMTP password and Prometheus bearer token are
+The Cloudflare API token, ACME EAB HMAC key, Telegram bot token, SMTP password, Prometheus bearer token, and each
+server's SSH password and stats-page password are
 encrypted in PostgreSQL (Fernet: AES-128-CBC with HMAC-SHA256). The key is not in the database, so a database dump,
 the Postgres volume or a HAProxyUI backup alone reveals none of them. HAProxyUI takes the key from:
 

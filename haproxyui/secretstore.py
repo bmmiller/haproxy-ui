@@ -28,6 +28,7 @@ log = logging.getLogger("haproxyui.secrets")
 PREFIX = "enc:v1:"
 SETTINGS = ["alert_telegram_token", "alert_smtp_password", "prometheus_token"]
 CERT_FIELDS = ["dns_token", "eab_hmac_key"]
+SERVER_FIELDS = ["ssh_password", "stats_password"]
 
 _fernet = None
 _lock = threading.Lock()
@@ -135,6 +136,11 @@ def encrypt_existing():
             for f in CERT_FIELDS:
                 if r[f] and not is_encrypted(r[f]):
                     c.execute(f"UPDATE certificates SET {f}=? WHERE id=?", (encrypt(r[f]), r["id"]))
+                    n += 1
+        for r in c.execute("SELECT id, ssh_password, stats_password FROM servers").fetchall():
+            for f in SERVER_FIELDS:
+                if r[f] and not is_encrypted(r[f]):
+                    c.execute(f"UPDATE servers SET {f}=? WHERE id=?", (encrypt(r[f]), r["id"]))
                     n += 1
     if n:
         log.info("encrypted %d stored secret(s)", n)

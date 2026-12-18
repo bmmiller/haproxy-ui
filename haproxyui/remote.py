@@ -4,6 +4,8 @@ import subprocess
 
 import paramiko
 
+from . import secretstore
+
 LOCAL_HOSTS = {"local", ""}
 
 
@@ -37,7 +39,7 @@ def _ssh(server):
     if server.get("ssh_key_path"):
         kwargs["key_filename"] = server["ssh_key_path"]
     if server.get("ssh_password"):
-        kwargs["password"] = server["ssh_password"]
+        kwargs["password"] = secretstore.decrypt(server["ssh_password"])
     if not server.get("ssh_key_path") and not server.get("ssh_password"):
         kwargs["allow_agent"] = True
         kwargs["look_for_keys"] = True

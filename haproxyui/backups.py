@@ -386,9 +386,9 @@ def _mask_db(data):
             if c.get(f):
                 c[f] = _mask_secret(c[f])
     for s in d.get("servers") or []:
-        for f in ("ssh_password", "stats_password"):
+        for f in secretstore.SERVER_FIELDS:
             if s.get(f):
-                s[f] = "(password set)"
+                s[f] = _mask_secret(s[f])
     return json.dumps(d, indent=2, sort_keys=True, default=str).encode()
 
 

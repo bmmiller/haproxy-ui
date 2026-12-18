@@ -34,7 +34,7 @@ SERVER_FIELDS = ["name", "host", "ssh_port", "ssh_user", "ssh_key_path", "ssh_pa
                  "stats_url", "stats_user", "stats_password", "service_name", "docker_container", "config_path",
                  "status_cmd", "start_cmd", "stop_cmd", "restart_cmd", "reload_cmd", "validate_cmd",
                  "metrics_enabled", "checker_enabled", "autostart_enabled", "wan_addresses"]
-SECRET_SERVER_FIELDS = ["ssh_password", "stats_password"]
+SECRET_SERVER_FIELDS = secretstore.SERVER_FIELDS
 SECRET_SETTINGS = secretstore.SETTINGS        # stored encrypted, never sent to the browser
 SECRET_CERT_FIELDS = secretstore.CERT_FIELDS
 
@@ -74,7 +74,7 @@ def _seed_server():
     data = {
         "name": name, "host": env("HOST", "local"),
         "docker_container": env("DOCKER_CONTAINER"), "stats_url": env("STATS_URL"),
-        "stats_user": env("STATS_USER"), "stats_password": env("STATS_PASSWORD"),
+        "stats_user": env("STATS_USER"), "stats_password": secretstore.encrypt(env("STATS_PASSWORD")),
         "config_path": env("CONFIG_PATH", "/usr/local/etc/haproxy/haproxy.cfg"),
         "metrics_enabled": 1, "checker_enabled": 1,
         "autostart_enabled": 1 if env("AUTOSTART", "1") == "1" else 0, "created_at": time.time(),
@@ -264,6 +264,8 @@ def _clean_server_body(body, existing=None):
                 raise HTTPException(400, str(e))
         else:
             v = "" if v is None else str(v).strip()
+            if f in SECRET_SERVER_FIELDS and v:
+                v = secretstore.encrypt(v)          # stored encrypted, like the other secrets
         data[f] = v
     if existing is None and not data.get("name"):
         raise HTTPException(400, "Name is required")
